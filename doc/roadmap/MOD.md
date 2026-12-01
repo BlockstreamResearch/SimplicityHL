@@ -50,7 +50,7 @@ A directory is checked only when a file below it is loaded, so an inline module 
 Module names are identifiers, so the character set is already restricted and there is no `-`/`_` conversion.
 
 Each file is loaded at most once.
-This rejects `mod main;` in `main.simf` and two declarations that reach one file through links.
+This rejects `mod main;` in `main.simf` and two declarations that reach one file through symbolic links.
 
 `use` never reads a file of the crate.
 `use` only looks names up in the module tree that `mod` declarations built.
@@ -58,8 +58,7 @@ A `use` through a `--dep` alias still loads dependency files until MOD-2.
 
 A file is part of the crate only if a `mod` declares it.
 An undeclared `x.simf` or `x/mod.simf` is never opened.
-If a `use crate::x::...` fails, the compiler only checks whether `x.simf`, `x/mod.simf` or `x/` exists, to suggest the
-`mod x;` to add.
+Suggesting the `mod x;` to add when a `use crate::x::...` fails is left to DIAG.
 
 #### The crate directory and `--project-root`
 
@@ -227,8 +226,8 @@ source order.
 For functions, type aliases and imports, that's the same place master reports.
 
 For modules it isn't.
-Master reports `ModuleRedefined` at the **first** `mod x {}` (snippet below, line 1), while the branch reports it at the
-second (snippet below, line 2).
+Master reports `ModuleRedefined` at the start of the file (snippet below, line 1), while the branch reports it at the
+second `mod x {}` (snippet below, line 2).
 
 ```rust
 mod x {}
@@ -239,10 +238,11 @@ On master an item sees only the definitions above it, so every program that mast
 their uses.
 Such a program keeps its source order in pass 3, so it compiles to the same program, debug symbols included.
 
-Existing programs see two changes:
+Existing programs see three changes:
 
 - programs rejected only because of the order of their items now compile;
-- a function that calls itself is reported as `RecursiveFunction` instead of as an undefined function.
+- a function that calls itself is reported as `RecursiveFunction` instead of as an undefined function;
+- `self` and `super` are keywords, so they can no longer name a function, type, variable or module.
 
 Item order does not reach the CMR (see `doc/architecture.md`).
 With `--debug`, debug symbols are numbered in the order in which analysis reaches the calls, so a reordered program can
@@ -265,7 +265,8 @@ Resolving by identity needs no order of modules, so MOD-1 does not sort them. Cr
 #### Diagnostics
 
 All of the above are collected without stopping at the first one.
-A module whose file fails to load stays in the tree without items, so paths into it are not reported again.
+A module whose file is missing, ambiguous, outside the crate directory or loaded already stays in the tree without
+items, so paths into it are not reported again.
 
 Each import cycle is reported once, as one strongly connected component of the imports that stayed unresolved.
 An import that could only import itself, such as `use crate::typo;` at the crate root, is reported as not found.
@@ -289,8 +290,9 @@ Examples of error for common situations:
 | `super` above the crate root                                                    | `SuperAboveCrateRoot`                                                  | the `use`                          |
 | A `--dep` alias named `self` or `super`                                         | `DependencyAliasIsPathRoot`: rename the dependency                     | the command line                   |
 | `mod x;` in a `--dep` dependency file                                           | `ModuleDeclInDependency`                                               | the declaration                    |
+| A `--dep` dependency that imports a file in the crate directory                 | `DependencyImportsCrateFile`                                           | the `use`                          |
 | A path of the entry crate into a generated `unit_N` module                      | `ModuleNotFound` or `UnresolvedItem`                                   | the `use`                          |
-| `mod x;` compiled from a single string (`TemplateProgram::new`)                 | `ModuleFileNotLoaded`: suggests `mod x { ... }`                        | the declaration                    |
+| `mod x;` compiled from a single string (`TemplateAst::new`)                     | `ModuleFileNotLoaded`: suggests `mod x { ... }`                        | the declaration                    |
 | An enum in a module file                                                        | `Grammar`: enums only at the top level of the root file                | the enum                           |
 
 Note regarding `unit_N`: with `--dep`, each dependency file is wrapped as `mod unit_N { ... }` at the top level, where N
