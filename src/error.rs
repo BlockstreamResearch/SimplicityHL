@@ -4,7 +4,6 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use chumsky::error::Error as ChumskyError;
@@ -55,9 +54,9 @@ pub struct Label {
 
 /// Where the diagnostic points.
 ///
-/// - `Code`: Inside a file, at a specific span. Normal case.
-/// - `File`: The whole file. E.g. "main must be in the entry file".
-/// - `Global`: The whole build. E.g. dependency cycle, missing crate root.
+/// - `Code` is a span inside a file, the normal case.
+/// - `File` is a whole file, for example "main must be in the entry file".
+/// - `Global` is the whole build, for example a missing crate root.
 #[derive(Debug, Clone)]
 pub enum Location {
     Code(Span),
@@ -769,30 +768,8 @@ pub enum Error {
     },
     MalformedSimcDirective,
     ReservedSimcKeyword,
-    DependencyPathNotFound {
-        path: PathBuf,
-    },
-    DependencyNotADirectory {
-        path: PathBuf,
-    },
-    ReservedDependencyKeyword {
-        keyword: String,
-    },
-    DuplicateDependencyAlias {
-        alias: String,
-        context: String,
-    },
-    LinearizationCycleDetected {
-        deps: Vec<String>,
-    },
-    InvalidDependencyIdentifier {
-        alias: String,
-    },
     Internal {
         msg: String,
-    },
-    UnknownLibrary {
-        name: String,
     },
     ArraySizeNonZero {
         size: usize,
@@ -836,16 +813,6 @@ pub enum Error {
     InvalidCast {
         source: ResolvedType,
         target: ResolvedType,
-    },
-    FileNotFound {
-        filename: PathBuf,
-    },
-    ExternalFileNotFound {
-        lib: String,
-        filename: PathBuf,
-    },
-    LocalFileImportedAsExternal {
-        path: PathBuf,
     },
     RedefinedItem {
         name: String,
@@ -976,37 +943,9 @@ impl fmt::Display for Error {
                 f,
                 "`simc` is reserved for the compiler version directive, which must be the first item in the file and may appear at most once"
             ),
-            Error::DependencyPathNotFound { path } => write!(
-                f,
-                "Path not found: {}", path.display()
-            ),
-            Error::DependencyNotADirectory { path } => write!(
-                f,
-                "Path must be a directory: {}", path.display()
-            ),
-            Error::ReservedDependencyKeyword { keyword } => write!(
-                f,
-                "The '{keyword}' keyword is reserved and cannot be manually mapped. Use the builder's context definitions instead."
-            ),
-            Error::DuplicateDependencyAlias { alias, context } => write!(
-                f,
-                "Duplicate dependency mapping: alias '{alias}' is defined multiple times for context '{context}'"
-            ),
-            Error::LinearizationCycleDetected { deps } => write!(
-                f,
-                "Circular dependency detected: {:?}", deps.join(" -> ")
-            ),
-            Error::InvalidDependencyIdentifier { alias } => write!(
-                f,
-                "Invalid dependency alias '{alias}': must be a valid identifier and not a reserved keyword"
-            ),
             Error::Internal { msg } => write!(
                 f,
                 "INTERNAL ERROR: {msg}"
-            ),
-            Error::UnknownLibrary { name } => write!(
-                f,
-                "Unknown module or library '{name}'"
             ),
             Error::ArraySizeNonZero { size } => write!(
                 f,
@@ -1027,18 +966,6 @@ impl fmt::Display for Error {
             Error::Grammar{ msg } => write!(
                 f,
                 "Grammar error: {msg}"
-            ),
-            Error::FileNotFound { filename: path } => write!(
-                f,
-                "Local file `{}` not found", path.to_string_lossy()
-            ),
-            Error::ExternalFileNotFound { lib, filename: path } => write!(
-                f,
-                "File `{}` not found in external library `{}`", path.to_string_lossy(), lib
-            ),
-            Error::LocalFileImportedAsExternal { path } => write!(
-                f,
-                "File `{}` is part of the local project and must be imported using the `crate::` prefix", path.to_string_lossy()
             ),
             Error::Syntax { expected, label, found } => {
                 let found_text = found.clone().unwrap_or("end of input".to_string());
