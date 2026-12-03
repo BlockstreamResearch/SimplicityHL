@@ -3,7 +3,7 @@ use std::fmt;
 use chumsky::prelude::{any, choice, end, just, recursive, skip_then_retry_until};
 use chumsky::{error::Rich, extra, span::SimpleSpan, text, IterParser, Parser};
 
-use crate::driver::CRATE_STR;
+use crate::driver::{CRATE_STR, SELF_STR, SUPER_STR};
 use crate::error::{Diagnostic, Error, Span};
 use crate::str::{Binary, Decimal, Hexadecimal};
 use crate::version::SIMC_STR;
@@ -28,6 +28,8 @@ pub enum Token<'src> {
     Match,
     Enum,
     Crate,
+    SelfLower,
+    Super,
     /// Reserved for the compiler version directive, which the version prescan
     /// consumes before lexing; [`lex`] reports any occurrence as an error and drops
     /// the token.
@@ -161,6 +163,8 @@ impl<'src> fmt::Display for Token<'src> {
             Token::Match => write!(f, "match"),
             Token::Enum => write!(f, "enum"),
             Token::Crate => write!(f, "{}", CRATE_STR),
+            Token::SelfLower => write!(f, "{}", SELF_STR),
+            Token::Super => write!(f, "{}", SUPER_STR),
             Token::Simc => write!(f, "{}", SIMC_STR),
 
             Token::Arrow => write!(f, "->"),
@@ -340,6 +344,8 @@ fn to_token<'src, const PRESERVE: bool>(
         "match" => Token::Match,
         "enum" => Token::Enum,
         CRATE_STR => Token::Crate,
+        SELF_STR => Token::SelfLower,
+        SUPER_STR => Token::Super,
         SIMC_STR => Token::Simc,
         "true" => Token::Bool(true),
         "false" => Token::Bool(false),
@@ -524,8 +530,8 @@ fn filter_token<'src, F: Fn(SimpleSpan) -> Span>(
 
 /// A list of all reserved keywords.
 pub const KEYWORDS: &[&str] = &[
-    "pub", "use", "as", "fn", "let", "type", "mod", "const", "match", "enum", CRATE_STR, SIMC_STR,
-    "true", "false",
+    "pub", "use", "as", "fn", "let", "type", "mod", "const", "match", "enum", CRATE_STR, SELF_STR,
+    SUPER_STR, SIMC_STR, "true", "false",
 ];
 
 /// Checks whether a given string is a keyword.
@@ -715,6 +721,24 @@ mod original_lexer {
         let (tokens, errors) = lex("simcfoo");
         assert!(errors.is_empty(), "Expected no errors, found: {:?}", errors);
         assert_eq!(tokens, Some(vec![Token::Ident("simcfoo")]));
+    }
+
+    #[test]
+    fn self_and_super_are_keywords() {
+        let (tokens, errors) = lex("self super self1 super1 crate");
+
+        assert!(errors.is_empty());
+        assert_eq!(
+            tokens,
+            Some(vec![
+                Token::SelfLower,
+                Token::Super,
+                Token::Ident("self1"),
+                Token::Ident("super1"),
+                Token::Crate,
+            ])
+        );
+        assert!(is_keyword("self") && is_keyword("super"));
     }
 
     #[test]
