@@ -35,6 +35,12 @@ pub(crate) const MAIN_STR: &str = "main";
 /// The reserved identifier for the local workspace root.
 pub(crate) const CRATE_STR: &str = "crate";
 
+/// The keyword `self`.
+pub(crate) const SELF_STR: &str = "self";
+
+/// The keyword `super`.
+pub(crate) const SUPER_STR: &str = "super";
+
 /// The id of the entry file in the [`SourceMap`].
 pub(crate) const MAIN_MODULE: usize = 0;
 
