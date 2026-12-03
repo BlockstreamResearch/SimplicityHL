@@ -1,3 +1,0 @@
-use crate::A::foo;
-
-pub fn bar() {}
