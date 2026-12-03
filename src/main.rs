@@ -5,10 +5,7 @@ use clap::{Arg, ArgAction, Command};
 use simplicityhl::ast::{CoreJetHinter, ElementsJetHinter, JetHinter};
 use simplicityhl::error::should_color;
 use simplicityhl::version::SimcDirective;
-use simplicityhl::{
-    resolution::DependencyMapBuilder, source::CanonPath, source::CanonSourceFile, AbiMeta,
-    TemplateAst,
-};
+use simplicityhl::{source::CanonPath, source::CanonSourceFile, AbiMeta, TemplateAst};
 use simplicityhl::{UnstableFeature, UnstableFeatures};
 use std::path::Path;
 use std::str::FromStr;
@@ -126,22 +123,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .help("SimplicityHL program file to build"),
             )
             .arg(
-                Arg::new("dependencies")
-                    .long("dep")
-                    .value_name("[CONTEXT:]ALIAS=PATH")
-                    .action(ArgAction::Append)
-                    .help("Link a dependency, optionally scoped to a specific module (e.g., --dep ./libs/merkle:math=./libs/math)"),
-            )
-            .arg(
-                Arg::new("project_root")
-                    .long("project-root")
-                    .value_name("PROJECT_ROOT")
-                    .action(ArgAction::Set)
-                    .help(
-                        "Project root for resolving `crate::` imports (defaults to the entry file's directory)",
-                    ),
-            )
-            .arg(
                 Arg::new("wit_file")
                     .long("wit")
                     .short('w')
@@ -201,7 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let prog_file = matches.get_one::<String>("prog_file").unwrap();
     let main_path = CanonPath::canonicalize(Path::new(prog_file))?;
     let main_text = std::fs::read_to_string(main_path.as_path()).map_err(|e| e.to_string())?;
-    // Entry file only; deps are still version-checked in the driver, just not warned.
+    // Entry file only.
     if let Some(warning) = SimcDirective::missing_warning(&main_text) {
         eprintln!("Warning: {warning}");
     }
@@ -239,68 +220,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get_one::<Target>("target")
         .expect("target argument should have a default value");
 
-    let dep_args = matches
-        .get_many::<String>("dependencies")
-        .unwrap_or_default();
-
-    let canon_root = match matches.get_one::<String>("project_root") {
-        Some(project_root) => CanonPath::canonicalize(Path::new(project_root))?,
-        None => main_path
-            .as_path()
-            .parent()
-            .and_then(|p| CanonPath::canonicalize(p).ok())
-            .ok_or("Failed to determine project root directory from entry file")?,
-    };
-
-    if !main_path.starts_with(&canon_root) {
-        return Err(format!(
-            "Entry file '{}' is outside project root '{}'",
-            main_path.as_path().display(),
-            canon_root.as_path().display()
-        )
-        .into());
-    }
-
-    let mut builder = DependencyMapBuilder::new();
-
-    for arg in dep_args {
-        let (left_side, path_str) = arg.split_once('=').unwrap_or_else(|| {
-            eprintln!(
-                "Error: Library argument must be in format [CONTEXT:]ALIAS=PATH, got '{arg}'"
-            );
-            std::process::exit(1);
-        });
-
-        // Use the right most `:` because on Windows, there might be a drive letter, e.g. C:\
-        let (context_path, alias) = if let Some((ctx_str, alias_str)) = left_side.rsplit_once(':') {
-            // Specific context provided (e.g., merkle:base_math=...)
-            // We convert it to PathBuf so it shares the same type as main_path
-            let canon_path = CanonPath::canonicalize(Path::new(ctx_str))?;
-            (canon_path, alias_str)
-        } else {
-            // No context provided (e.g., math=...). Bind it to the workspace root!
-            (canon_root.clone(), left_side)
-        };
-
-        let target_path = CanonPath::canonicalize(Path::new(path_str))?;
-        builder.add_dependency(context_path, alias.to_string(), target_path);
-    }
-
-    let dependencies = match builder.build(canon_root.clone()) {
-        Ok(map) => map,
-        Err(e) => {
-            eprintln!("Error: {e}");
-            std::process::exit(1);
-        }
-    };
-
     let source = CanonSourceFile::new(main_path.clone(), std::sync::Arc::from(main_text));
-    let template = match TemplateAst::new_with_dep(
-        source,
-        &dependencies,
-        &unstable_features,
-        target.jet_hinter(),
-    ) {
+    let template = match TemplateAst::from_file(source, &unstable_features, target.jet_hinter()) {
         Ok(program) => program,
         Err(diags) => {
             let stderr = io::stderr();

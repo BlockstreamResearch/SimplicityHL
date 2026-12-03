@@ -404,7 +404,6 @@ pub struct DiagnosticManager {
 #[derive(Debug, Clone, Default)]
 struct DiagnosticIndex {
     identities: HashSet<String>,
-    source_order: HashMap<usize, usize>,
 }
 
 impl DiagnosticManager {
@@ -414,15 +413,6 @@ impl DiagnosticManager {
 
     pub(crate) fn with_sources(&mut self, sources: SourceMap) {
         self.sources = Some(sources);
-    }
-
-    pub(crate) fn with_source_order(&mut self, order: &[usize]) {
-        self.index.source_order = order
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(rank, file_id)| (file_id, rank))
-            .collect();
     }
 
     /// Extend existing errors with specific `Diagnostic`.
@@ -461,28 +451,19 @@ impl DiagnosticManager {
         &self.diags
     }
 
-    /// Diagnostics in deterministic dependency-and-source presentation order.
+    /// Diagnostics in deterministic presentation order.
+    /// They are sorted by file, in the order in which the files were loaded,
+    /// and then by position in the file.
     ///
-    /// The order is influenced by the linearized graph, where `file_rank` and
-    /// `location_rank` have the following meanings:
-    ///
-    /// | Rank | Value | Meaning |
-    /// |---|---|---|
-    /// | `file_rank` | `(0, file_id)` | Unranked file |
-    /// | `file_rank` | `(1, graph_rank)` | Dependency-graph file |
-    /// | `file_rank` | `(2, 0)` | Global diagnostic |
-    /// | `location_rank` | `0` | Whole-file diagnostic |
-    /// | `location_rank` | `1` | Code-span diagnostic |
-    /// | `location_rank` | `2` | Global diagnostic |
-    ///
-    /// Span (start and end variables), severity rank (see [`Severity`]), and `insertion_index` are self-documented.
+    /// The diagnostics about a whole file come before those about its code, and the global ones come last.
+    /// Diagnostics at one place keep the order in which they were accepted, errors before warnings.
     pub fn presentation_order(&self) -> Vec<&Diagnostic> {
         let mut indexed: Vec<_> = self.diags.iter().enumerate().collect();
         indexed.sort_by_key(|(insertion_index, diag)| {
-            let (file_rank, location_rank, start, end) = match diag.location {
-                Location::Code(span) => (self.source_rank(span.file_id), 1, span.start, span.end),
-                Location::File(file_id) => (self.source_rank(file_id), 0, 0, 0),
-                Location::Global => ((2, 0), 2, usize::MAX, usize::MAX),
+            let (file_id, location_rank, start, end) = match diag.location {
+                Location::Code(span) => (span.file_id, 1, span.start, span.end),
+                Location::File(file_id) => (file_id, 0, 0, 0),
+                Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
             };
             let severity_rank = match diag.severity {
                 Severity::Error => 0,
@@ -490,7 +471,7 @@ impl DiagnosticManager {
             };
 
             (
-                file_rank,
+                file_id,
                 location_rank,
                 start,
                 end,
@@ -499,14 +480,6 @@ impl DiagnosticManager {
             )
         });
         indexed.into_iter().map(|(_, diag)| diag).collect()
-    }
-
-    fn source_rank(&self, file_id: usize) -> (u8, usize) {
-        self.index
-            .source_order
-            .get(&file_id)
-            .copied()
-            .map_or((0, file_id), |rank| (1, rank))
     }
 
     pub fn sources(&self) -> Option<&SourceMap> {
@@ -1101,7 +1074,7 @@ impl fmt::Display for Error {
             ),
             Error::MissingCrateKeyword => write!(
                 f,
-                "Imports must begin with the `{CRATE_STR}` keyword in single-file programs",
+                "Imports must begin with `{CRATE_STR}`",
             ),
             Error::MainNoInputs => write!(
                 f,
@@ -1414,14 +1387,13 @@ mod tests {
     #[test]
     fn insertion_and_presentation_orders_are_explicit_and_distinct() {
         let mut manager = DiagnosticManager::new();
-        manager.with_source_order(&[2, 1, 0]);
 
         manager.push(Diagnostic::global(Error::MainRequired));
+        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(2, 20..21)));
         manager.push(Diagnostic::warning(
             Error::MainNoInputs,
             Span::new(1, 10..12),
         ));
-        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(2, 20..21)));
         manager.push(Diagnostic::new(Error::MainRequired, Span::new(1, 10..12)));
 
         assert!(matches!(
@@ -1430,29 +1402,11 @@ mod tests {
         ));
 
         let presented = manager.presentation_order();
-        assert!(matches!(presented[0].location(), Location::Code(span) if span.file_id == 2));
-        assert!(matches!(presented[1].error(), Error::MainRequired));
-        assert!(matches!(presented[2].error(), Error::MainNoInputs));
+        assert!(matches!(presented[0].error(), Error::MainRequired));
+        assert!(matches!(presented[0].location(), Location::Code(span) if span.file_id == 1));
+        assert!(matches!(presented[1].error(), Error::MainNoInputs));
+        assert!(matches!(presented[2].location(), Location::Code(span) if span.file_id == 2));
         assert!(matches!(presented[3].location(), Location::Global));
-    }
-
-    #[test]
-    fn unranked_sources_precede_ranked_sources_without_key_collisions() {
-        let mut manager = DiagnosticManager::new();
-        manager.with_source_order(&[42]);
-
-        manager.push(Diagnostic::new(Error::MainRequired, Span::new(0, 0..1)));
-        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(42, 0..1)));
-
-        let presented = manager.presentation_order();
-        assert!(matches!(
-            presented[0].location(),
-            Location::Code(span) if span.file_id == 0
-        ));
-        assert!(matches!(
-            presented[1].location(),
-            Location::Code(span) if span.file_id == 42
-        ));
     }
 }
 
@@ -1461,9 +1415,8 @@ mod render_tests {
     use super::*;
 
     use crate::driver::MAIN_MODULE;
-    use crate::resolution::tests::canon;
     use crate::source::CanonSourceFile;
-    use crate::test_utils::TempWorkspace;
+    use crate::test_utils::{canon, TempWorkspace};
 
     use std::ffi::OsStr;
     use std::sync::Arc;
