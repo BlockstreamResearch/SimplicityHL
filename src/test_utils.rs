@@ -1,10 +1,11 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::ElementsJetHinter;
+use crate::source::CanonPath;
 use crate::{TemplateAst, UnstableFeatures};
 
 /// Compile `src` up to and including analysis, with all unstable features enabled.
@@ -32,6 +33,10 @@ pub fn assert_errors(src: &str, expected: &[&str]) {
         expected,
         "unexpected errors for program:\n{src}"
     );
+}
+
+pub fn canon(p: &Path) -> CanonPath {
+    CanonPath::canonicalize(p).expect("test path must exist")
 }
 
 /// A global counter used to guarantee unique directory names for temporary workspaces.

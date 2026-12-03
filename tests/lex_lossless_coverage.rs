@@ -87,17 +87,5 @@ mod lossless_test {
         transfer_with_timeout_lossless: "transfer_with_timeout.simf",
         local_crate_main_lossless: "local_crate/main.simf",
         local_crate_math_lossless: "local_crate/math.simf",
-        simple_multidep_hashes_lossless: "simple_multidep/crypto/hashes.simf",
-        simple_multidep_arithmetic_lossless: "simple_multidep/math/arithmetic.simf",
-        simple_multidep_flattened_lossless: "simple_multidep/flattened.simf",
-        simple_multidep_main_lossless: "simple_multidep/main.simf",
-        single_dep_flattened_lossless: "single_dep/flattened.simf",
-        single_dep_main_lossless: "single_dep/main.simf",
-        single_dep_funcs_lossless: "single_dep/temp/funcs.simf",
-        single_dep_utils_lossless: "single_dep/temp/constants/utils.simf",
-        multiple_deps_main_lossless: "multiple_deps/main.simf",
-        multiple_deps_flattened_lossless: "multiple_deps/flattened.simf",
-        multiple_deps_simple_op_lossless: "multiple_deps/math/simple_op.simf",
-        multiple_deps_build_root_lossless: "multiple_deps/merkle/build_root.simf",
     }
 }

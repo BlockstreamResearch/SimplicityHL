@@ -1,24 +1,10 @@
 use crate::driver::MAIN_MODULE;
-use crate::error::{DiagnosticManager, Span};
+use crate::error::DiagnosticManager;
 use crate::parse::grammar::RESERVED_PATTERN_NAMES;
 use crate::parse::{
-    self, ExpressionInner, Item, ParseFromStr, ParseFromStrWithErrors, Program, UseDecl, UseItems,
-    Visibility,
+    self, ExpressionInner, Item, ParseFromStr, ParseFromStrWithErrors, Program, Visibility,
 };
-use crate::str::Identifier;
 use crate::UnstableFeatures;
-
-impl UseDecl {
-    /// Creates a dummy `UseDecl` specifically for testing `DependencyMap` resolution.
-    pub fn dummy_path(path: Vec<Identifier>) -> Self {
-        Self {
-            visibility: Visibility::default(),
-            path,
-            items: UseItems::List(Vec::new()),
-            span: Span::DUMMY,
-        }
-    }
-}
 
 #[test]
 fn test_double_colon() {

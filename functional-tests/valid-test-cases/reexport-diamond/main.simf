@@ -1,6 +1,24 @@
-use lib::route_a::Coin;
-use lib::route_a::mint;
-use lib::route_b::burn;
+mod core {
+    pub type Coin = u64;
+    pub fn mint(val: u64) -> Coin { val }
+}
+
+mod route_a {
+    pub use crate::core::Coin;
+    pub use crate::core::mint;
+}
+
+mod route_b {
+    pub use crate::core::Coin;
+
+    pub fn burn(c: Coin) -> (bool, Coin) {
+        jet::subtract_64(c, 1)
+    }
+}
+
+use crate::route_a::Coin;
+use crate::route_a::mint;
+use crate::route_b::burn;
 
 fn main() {
     let my_coin: Coin = mint(10);

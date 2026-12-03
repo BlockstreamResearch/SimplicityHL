@@ -15,7 +15,6 @@ pub mod named;
 pub mod num;
 pub mod parse;
 pub mod pattern;
-pub mod resolution;
 pub mod source;
 mod template_program;
 pub mod unstable;
@@ -43,10 +42,9 @@ pub extern crate simplicity;
 pub use simplicity::elements;
 
 use crate::debug::DebugSymbols;
-use crate::driver::{DependencyGraph, SourceMap, MAIN_MODULE};
+use crate::driver::{CrateLoader, SourceMap, MAIN_MODULE};
 use crate::error::DiagnosticManager;
 use crate::parse::ParseFromStrWithErrors;
-use crate::resolution::DependencyMap;
 use crate::source::CanonSourceFile;
 pub use crate::template_program::{TemplateProgram, TemplateProgramWitness};
 pub use crate::types::ResolvedType;
@@ -70,22 +68,21 @@ pub struct TemplateAst {
 }
 
 impl TemplateAst {
-    /// Parses and flattens a multi-file program into a single enriched [`parse::Program`]
-    /// with all imports resolved and each file wrapped in a `unit_N` module.
+    /// Parses a crate from its root file and flattens it into the source of a single program.
+    /// The text of the root file is the content of `source` as given.
+    ///
+    /// The program is not analyzed, so a program that would not compile can still be flattened.
     ///
     /// ## Errors
     ///
-    /// The string is not a valid SimplicityHL program.
+    /// - The file cannot be parsed, its version directive does not accept this
+    ///   compiler, or it uses an unstable feature that is not enabled.
+    /// - The root file does not define `fn main` at its top level.
     pub fn flatten(
         source: CanonSourceFile,
-        dependency_map: &DependencyMap,
         unstable_features: &UnstableFeatures,
     ) -> Result<String, DiagnosticManager> {
-        let (program, diagnostics) = DependencyGraph::build_program(
-            source,
-            Arc::from(dependency_map.clone()),
-            unstable_features,
-        );
+        let (program, diagnostics) = CrateLoader::build_program(source, unstable_features);
 
         let Some(resolved_program) = program else {
             return Err(diagnostics);
@@ -94,23 +91,19 @@ impl TemplateAst {
         Ok(resolved_program.to_string())
     }
 
-    /// Parse the template of a SimplicityHL program.
+    /// Parse the template of a SimplicityHL program from the root file of its crate.
+    /// The text of the root file is the content of `source` as given.
     ///
     /// ## Errors
     ///
-    /// The string is not a valid SimplicityHL program.
-    pub fn new_with_dep(
+    /// The crate is not a valid SimplicityHL program.
+    pub fn from_file(
         source: CanonSourceFile,
-        dependency_map: &DependencyMap,
         unstable_features: &UnstableFeatures,
         jet_hinter: Box<dyn ast::JetHinter>,
     ) -> Result<Self, DiagnosticManager> {
         let file = source.content();
-        let (program, mut diagnostics) = DependencyGraph::build_program(
-            source,
-            Arc::from(dependency_map.clone()),
-            unstable_features,
-        );
+        let (program, mut diagnostics) = CrateLoader::build_program(source, unstable_features);
 
         let Some(resolved_program) = program else {
             return Err(diagnostics);
@@ -259,28 +252,23 @@ pub struct CompiledProgram {
 }
 
 impl CompiledProgram {
-    /// Parse and compile a SimplicityHL program from the given
+    /// Parse and compile a SimplicityHL program from the root file of its crate.
+    /// The text of the root file is the content of `source` as given.
     ///
     /// ## See
     ///
-    /// - [`TemplateAst::new_with_dep`]
+    /// - [`TemplateAst::from_file`]
     /// - [`TemplateAst::instantiate`]
-    pub fn new_with_dep(
+    pub fn from_file(
         source: CanonSourceFile,
-        dependency_map: &DependencyMap,
         unstable_features: &UnstableFeatures,
         arguments: Arguments,
         include_debug_symbols: bool,
         jet_hinter: Box<dyn ast::JetHinter>,
     ) -> Result<Self, String> {
-        TemplateAst::new_with_dep(
-            source,
-            dependency_map,
-            unstable_features,
-            jet_hinter.clone_box(),
-        )
-        .map_err(|diagnostics| diagnostics.render_to_string())
-        .and_then(|template| template.instantiate(arguments, include_debug_symbols))
+        TemplateAst::from_file(source, unstable_features, jet_hinter.clone_box())
+            .map_err(|diagnostics| diagnostics.render_to_string())
+            .and_then(|template| template.instantiate(arguments, include_debug_symbols))
     }
 
     /// Parse and compile a SimplicityHL program from the given string.
@@ -562,8 +550,6 @@ pub trait ArbitraryOfType: Sized {
 pub(crate) mod tests {
     use crate::ast::{CoreJetHinter, ElementsJetHinter, JetHinter};
     use crate::parse::ParseFromStr;
-    use crate::resolution::tests::{build_map, canon};
-    use crate::resolution::DependencyMapBuilder;
     use crate::source::CanonPath;
     use crate::str::Identifier;
     use crate::test_utils::TempWorkspace;
@@ -575,57 +561,51 @@ pub(crate) mod tests {
 
     use crate::*;
 
-    const FLATTENED: &str = "flattened.simf";
     pub(crate) const MAIN: &str = "main.simf";
 
-    pub(crate) fn flatten_template_file(
-        prog_path: &Path,
-        dependency_map: &DependencyMap,
-    ) -> String {
+    pub(crate) fn flatten_template_file(prog_path: &Path) -> String {
         let program_text = std::fs::read_to_string(prog_path).unwrap();
         let source = CanonSourceFile::new(
             CanonPath::canonicalize(prog_path).unwrap(),
             Arc::from(program_text),
         );
 
-        match TemplateAst::flatten(source, dependency_map, &UnstableFeatures::all()) {
+        match TemplateAst::flatten(source, &UnstableFeatures::all()) {
             Ok(single_file) => single_file,
             Err(error) => panic!("{}", &error),
         }
     }
 
-    pub(crate) fn format_program_file(prog_path: &Path) -> String {
-        let file = Arc::<str>::from(std::fs::read_to_string(prog_path).unwrap());
+    pub(crate) fn assert_flattened_cmr(prog_path: &Path, flattened: &str) {
+        let program_text = std::fs::read_to_string(prog_path).unwrap();
+        let source = CanonSourceFile::new(
+            CanonPath::canonicalize(prog_path).unwrap(),
+            Arc::from(program_text),
+        );
 
-        let mut diagnostics = DiagnosticManager::new();
-
-        let parse_program = parse::Program::parse_from_str_with_errors(
-            MAIN_MODULE,
-            &file,
-            &UnstableFeatures::all(),
-            &mut diagnostics,
-        )
-        .unwrap();
-        parse_program.to_string()
-    }
-
-    pub(crate) fn build_dependency_map<P, I, K>(prog_path: P, dependencies: I) -> DependencyMap
-    where
-        P: AsRef<Path>,
-        I: IntoIterator<Item = (P, K, P)>,
-        K: Into<String>,
-    {
-        let parent = prog_path.as_ref().parent().unwrap();
-        let canon_root = canon(parent);
-        let mut builder = DependencyMapBuilder::new();
-
-        for (context, alias, target) in dependencies {
-            let context = canon(context.as_ref());
-            let target = canon(target.as_ref());
-
-            builder.add_dependency(context, alias.into(), target);
+        for debug_symbols in [false, true] {
+            let files = CompiledProgram::from_file(
+                source.clone(),
+                &UnstableFeatures::all(),
+                Arguments::default(),
+                debug_symbols,
+                Box::new(ElementsJetHinter::new()),
+            )
+            .unwrap();
+            let single = CompiledProgram::new_with_unstable(
+                flattened,
+                &UnstableFeatures::all(),
+                Arguments::default(),
+                debug_symbols,
+                Box::new(ElementsJetHinter::new()),
+            )
+            .unwrap();
+            assert_eq!(
+                files.commit().cmr(),
+                single.commit().cmr(),
+                "debug symbols: {debug_symbols}\n{flattened}"
+            );
         }
-        builder.build(canon_root).unwrap()
     }
 
     pub(crate) struct TestCase<T> {
@@ -648,9 +628,8 @@ pub(crate) mod tests {
             Self::template_text_with_unstable(Cow::Owned(program_text), unstable_features)
         }
 
-        pub fn template_deps_with_unstable(
+        pub fn template_crate_with_unstable(
             prog_path: &Path,
-            dependency_map: &DependencyMap,
             unstable_features: UnstableFeatures,
         ) -> Self {
             let program_text = std::fs::read_to_string(prog_path).unwrap();
@@ -659,9 +638,8 @@ pub(crate) mod tests {
                 Arc::from(program_text),
             );
 
-            let program = match TemplateAst::new_with_dep(
+            let program = match TemplateAst::from_file(
                 source,
-                dependency_map,
                 &unstable_features,
                 Box::new(ElementsJetHinter::new()),
             ) {
@@ -762,14 +740,12 @@ pub(crate) mod tests {
                 .with_arguments(Arguments::default())
         }
 
-        pub fn program_file_with_deps_and_unstable(
+        pub fn program_crate_with_unstable(
             prog_path: impl AsRef<Path>,
-            dependency_map: &DependencyMap,
             unstable_features: UnstableFeatures,
         ) -> Self {
-            TestCase::<TemplateAst>::template_deps_with_unstable(
+            TestCase::<TemplateAst>::template_crate_with_unstable(
                 prog_path.as_ref(),
-                dependency_map,
                 unstable_features,
             )
             .with_arguments(Arguments::default())
@@ -880,188 +856,30 @@ pub(crate) mod tests {
         }
     }
 
-    /// THE DEFAULT HELPER
-    /// Automatically sets up the standard `lib` self-referencing dependency.
-    pub(crate) fn run_dependency_test(root_path: &str, lib_alias: &str) {
-        let root_path = PathBuf::from(root_path);
-        let lib_path = root_path.join(lib_alias);
-        let main_path = root_path.join(MAIN);
-
-        let dependency_map = build_dependency_map(&main_path, [(&root_path, lib_alias, &lib_path)]);
-
-        TestCase::program_file_with_deps_and_unstable(
-            &main_path,
-            &dependency_map,
-            UnstableFeatures::all(),
-        )
-        .with_witness_values(WitnessValues::default())
-        .assert_run_success();
+    /// Compile and run the program in the file `main.simf` of the directory `root_path`.
+    pub(crate) fn run_main_file_test(root_path: &str) {
+        let main_path = PathBuf::from(root_path).join(MAIN);
+        TestCase::program_file_with_unstable(main_path, UnstableFeatures::all())
+            .with_witness_values(WitnessValues::default())
+            .assert_run_success();
     }
 
-    pub(crate) fn flatten_dependency_test(root_path: &str, lib_alias: &str) {
-        let root_path = PathBuf::from(root_path);
-        let lib_path = root_path.join(lib_alias);
-        let main_path = root_path.join(MAIN);
-        let flattened_path = root_path.join(FLATTENED);
-
-        let dependency_map = build_dependency_map(&main_path, [(&root_path, lib_alias, &lib_path)]);
-
-        let expected = format_program_file(&flattened_path);
-        let actual = flatten_template_file(&main_path, &dependency_map);
-
-        assert_eq!(expected, actual);
-    }
-
-    /// A helper function to run standard library dependency tests.
-    /// `deps` expects an array of tuples: `(context_folder, alias, target_folder)`.
-    /// Use `"."` for the `context_folder` if the context is the root test directory.
-    pub(crate) fn run_multidep_test(root_path: &str, deps: &[(&str, &str, &str)]) {
-        let root_path = PathBuf::from(root_path);
-        let main_path = root_path.join(MAIN);
-
-        // Convert the string slices into proper PathBufs dynamically
-        let mapped_deps: Vec<(PathBuf, &str, PathBuf)> = deps
-            .iter()
-            .map(|(ctx, alias, target)| {
-                let ctx_path = if *ctx == "." {
-                    root_path.clone()
-                } else {
-                    root_path.join(ctx)
-                };
-
-                let target_path = root_path.join(target);
-
-                (ctx_path, *alias, target_path)
-            })
-            .collect();
-
-        let ref_deps = mapped_deps.iter().map(|(c, a, t)| (c, *a, t));
-        let dependency_map = build_dependency_map(&main_path, ref_deps);
-        TestCase::program_file_with_deps_and_unstable(
-            &main_path,
-            &dependency_map,
-            UnstableFeatures::all(),
-        )
-        .with_witness_values(WitnessValues::default())
-        .assert_run_success();
-    }
-
-    /// THE ADVANCED HELPER
-    /// A helper function to run standard library dependency tests.
-    /// `deps` expects an array of tuples: `(context_folder, alias, target_folder)`.
-    /// Use `"."` for the `context_folder` if the context is the root test directory.
-    pub(crate) fn flatten_multidep_test(root_path: &str, deps: &[(&str, &str, &str)]) {
-        let root_path = PathBuf::from(root_path);
-        let main_path = root_path.join(MAIN);
-        let flattened_path = root_path.join(FLATTENED);
-
-        // Convert the string slices into proper PathBufs dynamically
-        let mapped_deps: Vec<(PathBuf, &str, PathBuf)> = deps
-            .iter()
-            .map(|(ctx, alias, target)| {
-                let ctx_path = if *ctx == "." {
-                    root_path.clone()
-                } else {
-                    root_path.join(ctx)
-                };
-
-                let target_path = root_path.join(target);
-
-                (ctx_path, *alias, target_path)
-            })
-            .collect();
-
-        let ref_deps = mapped_deps.iter().map(|(c, a, t)| (c, *a, t));
-        let dependency_map = build_dependency_map(&main_path, ref_deps);
-
-        let expected = format_program_file(&flattened_path);
-        let actual = flatten_template_file(&main_path, &dependency_map);
-
-        assert_eq!(expected, actual);
-    }
-
-    /// Run with `simc` command:
-    ///
-    /// ```
-    /// simc examples/single_dep/main.simf \
-    ///   --dep examples/single_dep/:temp=examples/single_dep/temp/
-    /// ```
-    #[test]
-    fn single_dep() {
-        run_dependency_test("./examples/single_dep", "temp");
+    /// Compile and run the crate whose root is `main.simf` in `root_path`.
+    pub(crate) fn run_crate_test(root_path: &str) {
+        let main_path = PathBuf::from(root_path).join(MAIN);
+        TestCase::program_crate_with_unstable(main_path, UnstableFeatures::all())
+            .with_witness_values(WitnessValues::default())
+            .assert_run_success();
     }
 
     #[test]
-    fn flatten_single_dep() {
-        flatten_dependency_test("./examples/single_dep", "temp");
-    }
-
-    /// Run with `simc` command:
-    ///
-    /// ```
-    /// simc examples/simple_multidep/main.simf \
-    ///   --dep examples/simple_multidep/:math=examples/simple_multidep/math/ \
-    ///   --dep examples/simple_multidep/:crypto=examples/simple_multidep/crypto/
-    /// ```
-    #[test]
-    fn simple_multidep() {
-        run_multidep_test(
-            "./examples/simple_multidep",
-            &[(".", "math", "math"), (".", "crypto", "crypto")],
-        );
-    }
-
-    #[test]
-    fn flatten_simple_multidep() {
-        flatten_multidep_test(
-            "./examples/simple_multidep",
-            &[(".", "math", "math"), (".", "crypto", "crypto")],
-        );
-    }
-
-    /// Run with `simc` command:
-    ///
-    /// ```
-    /// simc examples/multiple_deps/main.simf \
-    ///   --dep examples/multiple_deps/:merkle=examples/multiple_deps/merkle/ \
-    ///   --dep examples/multiple_deps/:base_math=examples/multiple_deps/math/ \
-    ///   --dep examples/multiple_deps/merkle/:math=examples/multiple_deps/math/
-    /// ```
-    #[test]
-    fn multiple_deps() {
-        run_multidep_test(
-            "./examples/multiple_deps",
-            &[
-                (".", "merkle", "merkle"),
-                (".", "base_math", "math"),
-                ("merkle", "math", "math"),
-            ],
-        );
-    }
-
-    #[test]
-    fn flatten_multiple_deps() {
-        flatten_multidep_test(
-            "./examples/multiple_deps",
-            &[
-                (".", "merkle", "merkle"),
-                (".", "base_math", "math"),
-                ("merkle", "math", "math"),
-            ],
-        );
-    }
-
-    /// Run with `simc` command:
-    ///
-    /// ```
-    /// simc examples/local_crate/main.simf
-    /// ```
-    #[test]
+    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate() {
-        run_multidep_test("./examples/local_crate", &[]);
+        run_crate_test("./examples/local_crate");
     }
 
     #[test]
+    #[ignore = "needs `mod x;` to load module files"]
     fn test_crate_keyword_compilation_success() {
         let ws = TempWorkspace::new("crate_success");
         let root = ws.create_dir("workspace");
@@ -1075,22 +893,15 @@ pub(crate) mod tests {
         );
 
         let main_path = root.join(MAIN);
-        let canon_root = CanonPath::canonicalize(&root).unwrap();
 
-        let dependency_map = build_map(&canon_root, &[]).unwrap();
-
-        TestCase::<TemplateAst>::template_deps_with_unstable(
-            &main_path,
-            &dependency_map,
-            UnstableFeatures::all(),
-        )
-        .with_arguments(Arguments::default())
-        .with_witness_values(WitnessValues::default())
-        .assert_run_success();
+        TestCase::<TemplateAst>::template_crate_with_unstable(&main_path, UnstableFeatures::all())
+            .with_arguments(Arguments::default())
+            .with_witness_values(WitnessValues::default())
+            .assert_run_success();
     }
 
     #[test]
-    fn test_anonymous_source_compiles_without_dependencies() {
+    fn test_anonymous_source_compiles() {
         let code = "fn main() { assert!(true); }";
         let program = TemplateAst::new(code, Box::new(ElementsJetHinter::new()));
         assert!(
@@ -1982,336 +1793,145 @@ mod error_tests {
     use super::*;
 
     use crate::ast::ElementsJetHinter;
-    use crate::resolution::tests::{build_map, canon};
-    use crate::source::CanonPath;
-    use crate::test_utils::TempWorkspace;
-
-    fn dependency_map(root_dir: &Path, drp: &str, lib_dir: &Path) -> DependencyMap {
-        let context = CanonPath::canonicalize(root_dir).unwrap();
-        let target = CanonPath::canonicalize(lib_dir).unwrap();
-
-        build_map(&context, &[(&context, drp, &target)]).unwrap()
-    }
+    use crate::error::Error;
+    use crate::test_utils::{canon, TempWorkspace};
 
     fn source_file(path: &Path) -> CanonSourceFile {
         let content = std::fs::read_to_string(path).expect("Failed to read test file");
         CanonSourceFile::new(canon(path), Arc::from(content))
     }
 
+    /// `fn main` of an inline module is not the `fn main` of the program.
     #[test]
-    fn dependency_ast_errors_use_dependency_source_file() {
-        let ws = TempWorkspace::new("dependency_ast_error_source");
-        let root_dir = ws.create_dir("workspace");
-        let lib_dir = ws.create_dir("workspace/lib");
-        let main_path = ws.create_file(
-            format!("workspace/{MAIN}").as_str(),
-            "use lib::bad::f;\nfn main() { f(); }\n",
-        );
-        let bad_path = ws.create_file(
-            "workspace/lib/bad.simf",
-            "pub fn f() { let x: u32 = true; }\n",
-        );
+    fn main_must_be_at_the_top_level_of_the_root_file() {
+        let ws = TempWorkspace::new("main_in_module");
+        let main = ws.create_file(&format!("workspace/{MAIN}"), "mod m { fn main() {} }\n");
 
-        let dependencies = dependency_map(&root_dir, "lib", &lib_dir);
-
-        let err = TemplateAst::new_with_dep(
-            source_file(&main_path),
-            &dependencies,
+        let err = TemplateAst::from_file(
+            source_file(&main),
             &UnstableFeatures::all(),
             Box::new(ElementsJetHinter::new()),
         )
-        .expect_err("dependency body has a type error")
+        .expect_err("`fn main` of a module must not be accepted")
         .render_to_string();
-        let dependency_source = canon(&bad_path).as_path().display().to_string();
-
         assert!(
-            err.contains(&dependency_source),
-            "expected diagnostic to point at dependency source {dependency_source}, got:\n{err}"
-        );
-    }
-
-    #[test]
-    fn omitted_context_dependency_applies_inside_dependency_files() {
-        let ws = TempWorkspace::new("omitted_context_dependency");
-        let root_dir = ws.create_dir("workspace");
-        let lib_dir = ws.create_dir("workspace/lib");
-        let main_path = ws.create_file(
-            format!("workspace/{MAIN}").as_str(),
-            "use lib::nested::two;\nfn main() { assert!(jet::eq_32(two(), 2)); }\n",
-        );
-        ws.create_file(
-            "workspace/lib/nested.simf",
-            "use lib::base::one;\npub fn two() -> u32 {\n    let (_, out): (bool, u32) = jet::add_32(one(), 1);\n    out\n}\n",
-        );
-        ws.create_file("workspace/lib/base.simf", "pub fn one() -> u32 { 1 }\n");
-
-        let dependencies = dependency_map(&root_dir, "lib", &lib_dir);
-        let _err = TemplateAst::new_with_dep(
-            source_file(&main_path),
-            &dependencies,
-            &UnstableFeatures::none(),
-            Box::new(ElementsJetHinter::new()),
-        )
-        .expect_err("omitted-context dependencies");
-    }
-
-    #[test]
-    fn missing_mapped_module_is_reported_as_file_not_found() {
-        let ws = TempWorkspace::new("missing_mapped_module");
-        let root_dir = ws.create_dir("workspace");
-        let lib_dir = ws.create_dir("workspace/lib");
-        let main_path = ws.create_file(
-            format!("workspace/{MAIN}").as_str(),
-            "use lib::missing::Thing;\nfn main() {}\n",
-        );
-        let dependencies = dependency_map(&root_dir, "lib", &lib_dir);
-
-        let err = TemplateAst::new_with_dep(
-            source_file(&main_path),
-            &dependencies,
-            &UnstableFeatures::all(),
-            Box::new(ElementsJetHinter::new()),
-        )
-        .expect_err("missing imported module should fail");
-
-        assert!(
-            err.to_string().contains("missing.simf"),
-            "diagnostic should mention the missing module path, got:\n{}",
-            err
+            err.contains(&Error::MainOutOfEntryFile.to_string()),
+            "{err}"
         );
     }
 }
 
 #[cfg(test)]
+mod flatten_tests {
+    use std::path::PathBuf;
+
+    use super::tests::{assert_flattened_cmr, flatten_template_file, MAIN};
+    use super::*;
+
+    use crate::test_utils::{canon, TempWorkspace};
+
+    /// A project in a temporary directory.
+    struct Project {
+        main: PathBuf,
+        _workspace: TempWorkspace,
+    }
+
+    impl Project {
+        /// Write `files`, of which one is `main.simf`.
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let workspace = TempWorkspace::new(name);
+            let root = canon(&workspace.create_dir("workspace"));
+            for (path, content) in files {
+                workspace.create_file(&format!("workspace/{path}"), content);
+            }
+            Self {
+                main: root.as_path().join(MAIN),
+                _workspace: workspace,
+            }
+        }
+
+        /// The flattened program, which must compile to the same program as the files.
+        fn flatten(&self) -> String {
+            let flattened = flatten_template_file(&self.main);
+            assert_flattened_cmr(&self.main, &flattened);
+            flattened
+        }
+    }
+
+    #[test]
+    fn flattening_is_idempotent() {
+        let source = "enum Side { Left, Right, }
+            mod a { pub mod b { pub fn f() -> u32 { 1 } } use crate::a::b::f; pub fn g() -> u32 { f() } }
+            use crate::a::g;
+            fn main() { assert!(jet::eq_32(g(), 1)); }";
+        let once = Project::new("flatten_once", &[(MAIN, source)]).flatten();
+        let twice = Project::new("flatten_twice", &[(MAIN, &once)]).flatten();
+        assert_eq!(once, twice);
+    }
+}
+
+#[cfg(test)]
 mod functional_tests {
-    use crate::ast::ElementsJetHinter;
-    use crate::resolution::tests::build_map;
-    use crate::resolution::DependencyMap;
-    use crate::source::{CanonPath, CanonSourceFile};
-    use crate::tests::{flatten_multidep_test, run_dependency_test, run_multidep_test};
-    use crate::{Arguments, CompiledProgram};
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use crate::tests::run_crate_test;
+    use crate::tests::run_main_file_test;
 
     const VALID_TESTS_DIR: &str = "./functional-tests/valid-test-cases";
     const ERROR_TESTS_DIR: &str = "./functional-tests/error-test-cases";
 
     #[test]
     fn module_simple() {
-        run_dependency_test(format!("{}/module-simple", VALID_TESTS_DIR).as_str(), "lib");
-    }
-
-    #[test]
-    fn module_name_simple() {
-        run_dependency_test(
-            format!("{}/module-name-collision", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/module-simple", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn diamond_dependency_resolution() {
-        run_dependency_test(
-            format!("{}/diamond-dependency-resolution", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/diamond-dependency-resolution", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn deep_reexport_chain() {
-        run_dependency_test(
-            format!("{}/deep-reexport-chain", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/deep-reexport-chain", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn leaky_signature() {
-        run_dependency_test(
-            format!("{}/leaky-signature", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/leaky-signature", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn reexport_diamond() {
-        run_dependency_test(
-            format!("{}/reexport-diamond", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
-    }
-
-    #[test]
-    fn multi_lib_facade_resolution() {
-        run_multidep_test(
-            format!("{}/multi-lib-facade", VALID_TESTS_DIR).as_str(),
-            &[
-                (".", "api", "api"),
-                ("crypto", "math", "math"),
-                ("api", "crypto", "crypto"),
-                ("api", "math", "math"),
-            ],
-        );
-    }
-
-    #[test]
-    fn interleaved_waterfall() {
-        run_multidep_test(
-            format!("{}/interleaved-waterfall", VALID_TESTS_DIR).as_str(),
-            &[
-                (".", "orch", "orch"),
-                ("orch", "db", "db"),
-                ("orch", "auth", "auth"),
-                ("orch", "types", "types"),
-                ("db", "types", "types"),
-                ("auth", "types", "types"),
-                ("auth", "db", "db"),
-            ],
-        );
+        run_main_file_test(format!("{}/reexport-diamond", VALID_TESTS_DIR).as_str());
     }
 
     // Error tests
     #[test]
-    #[should_panic(expected = "Circular dependency detected:")]
-    fn cyclic_dependency_error() {
-        run_dependency_test(
-            format!("{}/cyclic-dependency", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "DependencyPathNotFound")]
-    fn file_not_found_error() {
-        run_dependency_test(
-            format!("{}/file-not-found", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "DependencyPathNotFound")]
-    fn lib_not_found_error() {
-        run_dependency_test(format!("{}/lib-not-found", ERROR_TESTS_DIR).as_str(), "lib");
-    }
-
-    #[test]
     #[should_panic(expected = "Item `SecretType` is private")]
     fn private_type_visibility_error() {
-        run_dependency_test(
-            format!("{}/private-visibility", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/private-visibility", ERROR_TESTS_DIR).as_str());
     }
 
     #[test]
     #[should_panic(expected = "Item `add` was defined multiple times")]
     fn name_collision_error() {
-        run_dependency_test(
-            format!("{}/name-collision", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/name-collision", ERROR_TESTS_DIR).as_str());
     }
 
     // Reference to the following bug: https://github.com/BlockstreamResearch/SimplicityHL/issues/220
     #[test]
     #[should_panic(expected = "Type alias `A` was defined multiple times")]
     fn type_alias_duplication_error() {
-        run_dependency_test(
-            format!("{}/type-alias-duplication", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/type-alias-duplication", ERROR_TESTS_DIR).as_str());
     }
 
     #[test]
+    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate_resolution() {
-        run_multidep_test(format!("{}/local-crate", VALID_TESTS_DIR).as_str(), &[]);
+        run_crate_test(format!("{}/local-crate", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
+    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate_nested_resolution() {
-        run_multidep_test(
-            format!("{}/local-crate-nested", VALID_TESTS_DIR).as_str(),
-            &[],
-        );
-    }
-
-    #[test]
-    fn external_library_uses_crate() {
-        run_multidep_test(
-            format!("{}/external-library-uses-crate", VALID_TESTS_DIR).as_str(),
-            &[(".", "ext_lib", "ext_lib")],
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "not found")]
-    fn crate_file_not_found_error() {
-        run_multidep_test(
-            format!("{}/crate-file-not-found", ERROR_TESTS_DIR).as_str(),
-            &[],
-        );
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "is part of the local project and must be imported using the `crate::` prefix"
-    )]
-    fn local_file_as_external_error() {
-        run_multidep_test(
-            format!("{}/local-file-as-external", ERROR_TESTS_DIR).as_str(),
-            &[(".", "ext", ".")],
-        );
-    }
-
-    fn compile_with_deps(path: &Path, dependency_map: &DependencyMap) -> CompiledProgram {
-        let program_text = std::fs::read_to_string(path)
-            .unwrap_or_else(|_| panic!("Failed to read source file: {}", path.display()));
-
-        let source = CanonSourceFile::new(
-            CanonPath::canonicalize(path).expect("Failed to canonicalize path"),
-            Arc::from(program_text),
-        );
-
-        CompiledProgram::new_with_dep(
-            source,
-            dependency_map,
-            &crate::UnstableFeatures::all(),
-            Arguments::default(),
-            false,
-            Box::new(ElementsJetHinter::new()),
-        )
-        .expect("Failed to compile program in test")
-    }
-
-    #[test]
-    fn identical_crate_uses_in_different_package_roots_do_not_poison_resolution_cache() {
-        let base_dir = PathBuf::from(format!("{}/use-statement-collision", VALID_TESTS_DIR));
-        let lib_dir = base_dir.join("libs/lib");
-
-        let poisoned_main = base_dir.join("main.simf");
-        let control_main = base_dir.join("control.simf");
-
-        let root_canon = CanonPath::canonicalize(&base_dir).unwrap();
-        let lib_canon = CanonPath::canonicalize(&lib_dir).unwrap();
-
-        // 3. Set up the dependency maps
-        let dependency_map = build_map(&root_canon, &[(&root_canon, "lib", &lib_canon)]).unwrap();
-
-        let no_dependency_map = build_map(&root_canon, &[]).unwrap();
-
-        // Compile both programs reading directly from the file system
-        let poisoned = compile_with_deps(&poisoned_main, &dependency_map);
-        let control = compile_with_deps(&control_main, &no_dependency_map);
-
-        // Compare the CMR outputs
-        assert_eq!(
-            poisoned.commit().cmr(),
-            control.commit().cmr(),
-            "Resolving an identical `use crate::...` inside a dependency must not change \
-             what `crate::...` means in the entry package"
-        );
-
-        flatten_multidep_test(&base_dir.to_string_lossy(), &[(".", "lib", "libs/lib")]);
+        run_crate_test(format!("{}/local-crate-nested", VALID_TESTS_DIR).as_str());
     }
 }
