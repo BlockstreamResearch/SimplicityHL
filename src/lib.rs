@@ -913,6 +913,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// Compile and run the program in the file `main.simf` of the directory `root_path`.
+    pub(crate) fn run_main_file_test(root_path: &str) {
+        let main_path = PathBuf::from(root_path).join(MAIN);
+        TestCase::program_file_with_unstable(main_path, UnstableFeatures::all())
+            .with_witness_values(WitnessValues::default())
+            .assert_run_success();
+    }
+
     /// THE DEFAULT HELPER
     /// Automatically sets up the standard `lib` self-referencing dependency.
     pub(crate) fn run_dependency_test(root_path: &str, lib_alias: &str) {
@@ -2203,6 +2211,7 @@ mod functional_tests {
     use crate::resolution::tests::build_map;
     use crate::resolution::DependencyMap;
     use crate::source::{CanonPath, CanonSourceFile};
+    use crate::tests::run_main_file_test;
     use crate::tests::{flatten_multidep_test, run_dependency_test, run_multidep_test};
     use crate::{Arguments, CompiledProgram};
     use std::path::{Path, PathBuf};
@@ -2213,7 +2222,7 @@ mod functional_tests {
 
     #[test]
     fn module_simple() {
-        run_dependency_test(format!("{}/module-simple", VALID_TESTS_DIR).as_str(), "lib");
+        run_main_file_test(format!("{}/module-simple", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
@@ -2226,34 +2235,22 @@ mod functional_tests {
 
     #[test]
     fn diamond_dependency_resolution() {
-        run_dependency_test(
-            format!("{}/diamond-dependency-resolution", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/diamond-dependency-resolution", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn deep_reexport_chain() {
-        run_dependency_test(
-            format!("{}/deep-reexport-chain", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/deep-reexport-chain", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn leaky_signature() {
-        run_dependency_test(
-            format!("{}/leaky-signature", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/leaky-signature", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
     fn reexport_diamond() {
-        run_dependency_test(
-            format!("{}/reexport-diamond", VALID_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/reexport-diamond", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
@@ -2313,29 +2310,20 @@ mod functional_tests {
     #[test]
     #[should_panic(expected = "Item `SecretType` is private")]
     fn private_type_visibility_error() {
-        run_dependency_test(
-            format!("{}/private-visibility", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/private-visibility", ERROR_TESTS_DIR).as_str());
     }
 
     #[test]
     #[should_panic(expected = "Item `add` was defined multiple times")]
     fn name_collision_error() {
-        run_dependency_test(
-            format!("{}/name-collision", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/name-collision", ERROR_TESTS_DIR).as_str());
     }
 
     // Reference to the following bug: https://github.com/BlockstreamResearch/SimplicityHL/issues/220
     #[test]
     #[should_panic(expected = "Type alias `A` was defined multiple times")]
     fn type_alias_duplication_error() {
-        run_dependency_test(
-            format!("{}/type-alias-duplication", ERROR_TESTS_DIR).as_str(),
-            "lib",
-        );
+        run_main_file_test(format!("{}/type-alias-duplication", ERROR_TESTS_DIR).as_str());
     }
 
     #[test]

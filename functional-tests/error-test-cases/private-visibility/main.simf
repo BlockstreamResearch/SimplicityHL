@@ -1,3 +1,7 @@
-use lib::hidden::SecretType;
+mod hidden {
+    type SecretType = u32; pub fn ok() {}
+}
+
+use crate::hidden::SecretType;
 
 fn main() {}

@@ -1,5 +1,20 @@
-use lib::level1::CoreSmth;
-use lib::level1::core_val;
+mod level3 {
+    pub type CoreSmth = u32;
+    pub fn core_val() -> CoreSmth { 42 }
+}
+
+mod level2 {
+    pub use crate::level3::CoreSmth;
+    pub use crate::level3::core_val;
+}
+
+mod level1 {
+    pub use crate::level2::CoreSmth;
+    pub use crate::level2::core_val;
+}
+
+use crate::level1::CoreSmth;
+use crate::level1::core_val;
 
 fn main() {
     let val: CoreSmth = core_val();
