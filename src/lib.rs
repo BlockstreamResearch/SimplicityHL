@@ -36,6 +36,7 @@ mod witness;
 use std::sync::Arc;
 
 use simplicity::jet::elements::ElementsEnv;
+use simplicity::jet::JetEnvironment;
 use simplicity::{CommitNode, RedeemNode};
 
 pub extern crate either;
@@ -346,7 +347,12 @@ impl CompiledProgram {
     /// - Witness values have a different type than declared in the SimplicityHL program.
     /// - There are missing witness values.
     pub fn satisfy(&self, witness_values: WitnessValues) -> Result<SatisfiedProgram, String> {
-        self.satisfy_with_env(witness_values, None)
+        let simplicity_redeem = self.populate_witnesses(witness_values)?;
+
+        Ok(SatisfiedProgram {
+            simplicity: simplicity_redeem,
+            debug_symbols: self.debug_symbols.clone(),
+        })
     }
 
     /// Satisfy the SimplicityHL program with the given `witness_values`.
@@ -356,28 +362,55 @@ impl CompiledProgram {
     ///
     /// - Witness values have a different type than declared in the SimplicityHL program.
     /// - There are missing witness values.
+    /// - Pruning fails, see [`CompiledProgram::satisfy_and_prune`].
     pub fn satisfy_with_env(
         &self,
         witness_values: WitnessValues,
         env: Option<&ElementsEnv<Arc<elements::Transaction>>>,
     ) -> Result<SatisfiedProgram, String> {
+        match env {
+            Some(env) => self.satisfy_and_prune(witness_values, env),
+            None => self.satisfy(witness_values),
+        }
+    }
+
+    /// Satisfy the SimplicityHL program with the given `witness_values` and
+    /// prune it in the transaction environment `env`, such as an `ElementsEnv` or a `BitcoinEnv`.
+    ///
+    /// ## Errors
+    ///
+    /// - Witness values have a different type than declared in the SimplicityHL program.
+    /// - There are missing witness values.
+    /// - The program fails in `env`.
+    /// - `env` is for a different jet set than the one the program was compiled with.
+    pub fn satisfy_and_prune<JE: JetEnvironment>(
+        &self,
+        witness_values: WitnessValues,
+        env: &JE,
+    ) -> Result<SatisfiedProgram, String> {
+        let simplicity_redeem = self
+            .populate_witnesses(witness_values)?
+            .prune(env)
+            .map_err(|e| e.to_string())?;
+
+        Ok(SatisfiedProgram {
+            simplicity: simplicity_redeem,
+            debug_symbols: self.debug_symbols.clone(),
+        })
+    }
+
+    fn populate_witnesses(&self, witness_values: WitnessValues) -> Result<Arc<RedeemNode>, String> {
         // This function returns Result<_, String> and its neighbors do not carry a
         // DiagnosticManager, so we mint a local one to collect all witness mismatches,
         // then render it to a message on failure.
         let mut diagnostics = DiagnosticManager::new();
         witness_values.is_consistent(&self.witness_types, &mut diagnostics);
+
         if diagnostics.has_errors() {
             return Err(diagnostics.to_string());
         }
 
-        let mut simplicity_redeem = named::populate_witnesses(&self.simplicity, witness_values)?;
-        if let Some(env) = env {
-            simplicity_redeem = simplicity_redeem.prune(env).map_err(|e| e.to_string())?;
-        }
-        Ok(SatisfiedProgram {
-            simplicity: simplicity_redeem,
-            debug_symbols: self.debug_symbols.clone(),
-        })
+        named::populate_witnesses(&self.simplicity, witness_values)
     }
 
     pub fn generate_abi_meta(&self) -> Result<AbiMeta, String> {
@@ -560,7 +593,7 @@ pub trait ArbitraryOfType: Sized {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::ast::{CoreJetHinter, ElementsJetHinter, JetHinter};
+    use crate::ast::{BitcoinJetHinter, CoreJetHinter, ElementsJetHinter, JetHinter};
     use crate::parse::ParseFromStr;
     use crate::resolution::tests::{build_map, canon};
     use crate::resolution::DependencyMapBuilder;
@@ -1495,6 +1528,7 @@ fn main() {
         let hinters: Vec<Box<dyn JetHinter>> = vec![
             Box::new(CoreJetHinter::new()),
             Box::new(ElementsJetHinter::new()),
+            Box::new(BitcoinJetHinter::new()),
         ];
 
         for hinter in hinters {
@@ -1529,6 +1563,87 @@ fn main() {
             core_result.is_err(),
             "CoreJetHinter should fail to compile Elements-specific jets",
         );
+    }
+
+    #[test]
+    fn test_bitcoin_jet_hinter() {
+        // `current_value` exists only in Bitcoin, `current_amount` only in Elements.
+        let bitcoin = "fn main() {
+            let v: u64 = jet::current_value();
+            assert!(jet::eq_64(v, v));
+        }";
+        let elements = "fn main() {
+            let _: (Asset1, Amount1) = jet::current_amount();
+        }";
+
+        CompiledProgram::new(
+            bitcoin,
+            Arguments::default(),
+            false,
+            Box::new(BitcoinJetHinter::new()),
+        )
+        .expect("BitcoinJetHinter should compile Bitcoin-specific jets");
+
+        assert!(TemplateAst::new(bitcoin, Box::new(ElementsJetHinter::new())).is_err());
+        assert!(TemplateAst::new(elements, Box::new(ElementsJetHinter::new())).is_ok());
+        assert!(TemplateAst::new(elements, Box::new(BitcoinJetHinter::new())).is_err());
+    }
+
+    #[test]
+    fn satisfy_and_prune_in_bitcoin_env() {
+        use std::str::FromStr;
+
+        use simplicity::bitcoin::taproot::{ControlBlock, LeafVersion, TaprootMerkleBranch};
+        use simplicity::bitcoin::{
+            absolute, secp256k1, transaction, Amount, ScriptBuf, Transaction, TxIn, TxOut,
+        };
+        use simplicity::jet::BitcoinEnv;
+
+        let bitcoin = CompiledProgram::new(
+            "fn main() { assert!(jet::eq_64(jet::current_value(), 1000)); }",
+            Arguments::default(),
+            false,
+            Box::new(BitcoinJetHinter::new()),
+        )
+        .expect("program compiles");
+
+        let control_block = ControlBlock {
+            leaf_version: LeafVersion::from_consensus(0xbe).unwrap(),
+            output_key_parity: secp256k1::Parity::Even,
+            internal_key: secp256k1::XOnlyPublicKey::from_str(
+                "50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0",
+            )
+            .unwrap(),
+            merkle_branch: TaprootMerkleBranch::default(),
+        };
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn::default()],
+            output: vec![],
+        };
+        let utxo = TxOut {
+            value: Amount::from_sat(1000),
+            script_pubkey: ScriptBuf::new(),
+        };
+        let env = BitcoinEnv::new(tx, &[utxo], 0, bitcoin.commit().cmr(), control_block);
+
+        bitcoin
+            .satisfy_and_prune(WitnessValues::default(), &env)
+            .expect("the input is worth 1000 sat");
+
+        let elements = CompiledProgram::new(
+            "fn main() { assert!(jet::eq_32(1, 1)); }",
+            Arguments::default(),
+            false,
+            Box::new(ElementsJetHinter::new()),
+        )
+        .expect("program compiles");
+
+        let err = elements
+            .satisfy_and_prune(WitnessValues::default(), &env)
+            .unwrap_err();
+        assert!(err.contains("Jet type mismatch"), "{err}");
     }
 
     /// A jet set without the SHA-256 context jets, such as one written before
