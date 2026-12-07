@@ -816,9 +816,9 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "simplicity-lang"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cff7b10251528d46d9cf60238267911984fedbb0948cccea98dd74fc6bf9f729"
+checksum = "a03138826eddd85e2229ad2a3d2e9ea320d2aa41361b9a95b132d980e02292f8"
 dependencies = [
  "bitcoin",
  "bitcoin_hashes 1.2.0",
@@ -833,9 +833,9 @@ dependencies = [
 
 [[package]]
 name = "simplicity-sys"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "955935733b2735665b4735d9b1361eade6be4c7aea6bca2640345e4c81756f58"
+checksum = "1c2845afb59faf126ba5c53e5d87350765b610c947872ff0ebade05b70263dc3"
 dependencies = [
  "bitcoin_hashes 1.2.0",
  "cc",
@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "simplicityhl"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "arbitrary",
  "ariadne",

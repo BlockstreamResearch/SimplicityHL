@@ -1,5 +1,18 @@
 # Unreleased
 
+# 0.10.0 - 2026-12-01
+
+## Breaking Changes
+
+* Upgrade the re-exported `simplicity` crate to `simplicity-lang` 0.10.0, which requires `bitcoin` 0.32.4 or later.
+  It replaces the `BitcoinEnv` stub with a working Bitcoin environment and adds `ExecutionError::PruningFailed`.
+  See the [rust-simplicity release notes](https://github.com/BlockstreamResearch/rust-simplicity/blob/simplicity-lang-0.10.0/CHANGELOG.md) for further upstream API changes. [#436](https://github.com/BlockstreamResearch/SimplicityHL/pull/436)
+
+## Added
+
+* Add `simc --target bitcoin` and `ast::BitcoinJetHinter` to compile against the Bitcoin jets. [#436](https://github.com/BlockstreamResearch/SimplicityHL/pull/436)
+* Add `CompiledProgram::satisfy_and_prune`, which prunes a satisfied program in any jet environment, such as a `BitcoinEnv`. [#436](https://github.com/BlockstreamResearch/SimplicityHL/pull/436)
+
 ## Fixed
 
 * Reject tuple patterns whose number of elements differs from the tuple type, as array patterns already do. [#469](https://github.com/BlockstreamResearch/SimplicityHL/pull/469)
