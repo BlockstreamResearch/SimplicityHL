@@ -12,7 +12,6 @@ mod pipeline;
 mod tests;
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use either::Either;
@@ -60,7 +59,7 @@ pub enum Item {
     TypeAlias(TypeAlias),
     /// A function.
     Function(Function),
-    /// An import declaration (e.g., `use math::add`) that brings another
+    /// An import declaration (e.g., `use crate::math::add`) that brings another
     /// [`Item`] into the current scope.
     Use(UseDecl),
     /// An enum declaration.
@@ -108,26 +107,62 @@ pub enum Visibility {
     Private,
 }
 
+/// Where a `use` path starts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PathRoot {
+    /// `crate`, the root of the crate.
+    Crate,
+    /// A first segment that is an identifier.
+    Other(Identifier),
+}
+
+/// The module that a `use` declaration imports from.
+/// It is a root and the modules below it.
+///
+/// # Example
+///
+/// ```text
+/// use crate::outer::inner::item;
+/// //  |___|  |__________|
+/// //  root   segments
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UsePath {
+    root: PathRoot,
+    segments: Vec<Identifier>,
+}
+
+impl UsePath {
+    pub(crate) fn new(root: PathRoot, segments: Vec<Identifier>) -> Self {
+        Self { root, segments }
+    }
+
+    /// Where the path starts.
+    pub fn root(&self) -> &PathRoot {
+        &self.root
+    }
+
+    /// The names after the root, without the imported items.
+    pub fn segments(&self) -> &[Identifier] {
+        &self.segments
+    }
+}
+
 /// Represents an import declaration in the Abstract Syntax Tree.
 ///
-/// This structure defines how items from other modules or files are brought into the
-/// current scope. Note that in this architecture, the first identifier in the path
-/// is always treated as an dependency root path name bound to a specific physical path.
+/// This structure defines how items from other modules are brought into the current scope.
 ///
 /// # Example
 /// ```text
-/// pub use std::collections::{HashMap, HashSet};
+/// pub use crate::math::{add, subtract};
 /// ```
 #[derive(Clone, Debug)]
 pub struct UseDecl {
     /// The visibility of the import (e.g., `pub use` vs `use`).
     visibility: Visibility,
 
-    /// The base path to the target file or module.
-    ///
-    /// The first element is always the registered dependency root path name for
-    /// the import path. Subsequent elements represent nested modules or directories.
-    path: Vec<Identifier>,
+    /// The module that the items are imported from.
+    path: UsePath,
 
     /// The specific item or list of items being imported from the resolved path.
     items: UseItems,
@@ -150,11 +185,8 @@ impl UseDecl {
         &self.visibility
     }
 
-    /// Returns the full logical module path as a vector of string slices.
-    ///
-    /// This includes the Dependency Root Path Name (the first segment)
-    /// followed by all subsequent sub-module segments.
-    pub fn path(&self) -> &[Identifier] {
+    /// The module that the items are imported from.
+    pub fn path(&self) -> &UsePath {
         &self.path
     }
 
@@ -164,11 +196,6 @@ impl UseDecl {
 
     pub fn span(&self) -> &Span {
         &self.span
-    }
-
-    pub fn str_path(&self) -> String {
-        let path: PathBuf = self.path().iter().map(Identifier::as_str).collect();
-        path.display().to_string()
     }
 }
 
@@ -186,7 +213,7 @@ pub enum UseItems {
     ///
     /// # Example
     /// ```text
-    /// use core::math::add;
+    /// use crate::math::add;
     /// ```
     Single(AliasedSymbolName),
 
@@ -194,7 +221,7 @@ pub enum UseItems {
     ///
     /// # Example
     /// ```text
-    /// use core::math::{add, subtract};
+    /// use crate::math::{add, subtract};
     /// ```
     List(Vec<AliasedSymbolName>),
 }

@@ -10,17 +10,23 @@ use crate::TemplateProgramWitness;
 
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumVariant, Expression, ExpressionInner,
-    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, Program,
-    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, Visibility,
+    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, PathRoot, Program,
+    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, UsePath,
+    Visibility,
 };
 
 impl<'a> arbitrary::Arbitrary<'a> for UseDecl {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let visibility = Visibility::arbitrary(u)?;
-        let path_len = u.int_in_range(2..=4)?;
-        let path = (0..path_len)
+        let root = match bool::arbitrary(u)? {
+            true => PathRoot::Crate,
+            false => PathRoot::Other(Identifier::arbitrary(u)?),
+        };
+        let path_len = u.int_in_range(1..=3)?;
+        let segments = (0..path_len)
             .map(|_| Identifier::arbitrary(u))
             .collect::<arbitrary::Result<_>>()?;
+        let path = UsePath::new(root, segments);
         let items = UseItems::arbitrary(u)?;
 
         Ok(Self {
