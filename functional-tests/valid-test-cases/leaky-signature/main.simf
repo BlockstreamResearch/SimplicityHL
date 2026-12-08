@@ -1,4 +1,12 @@
-use lib::internal::unlock;
+mod internal {
+    type SecretKey = u64;
+
+    pub fn unlock(key: SecretKey) -> u64 {
+        jet::max_64(key, 0)
+    }
+}
+
+use crate::internal::unlock;
 
 fn main() {
 }

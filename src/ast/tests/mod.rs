@@ -6,7 +6,7 @@ mod multi_error;
 mod scope_resolution;
 
 use crate::ast::{ElementsJetHinter, Program};
-use crate::driver::tests::setup_graph;
+use crate::driver::tests::build_crate;
 use crate::TemplateAst;
 
 pub(super) fn analyze(src: &str) -> Result<(), String> {
@@ -20,9 +20,9 @@ pub(super) fn analyze(src: &str) -> Result<(), String> {
 }
 
 pub(super) fn analyze_multifile(files: Vec<(&str, &str)>) -> Result<(), String> {
-    let (graph, _ids, _dir, mut diagnostics) = setup_graph(files);
+    let (driver_program, mut diagnostics) = build_crate(&files);
 
-    let Some(driver_program) = graph.linearize_and_assemble(&mut diagnostics) else {
+    let Some(driver_program) = driver_program else {
         return Err(diagnostics.render_to_string());
     };
 

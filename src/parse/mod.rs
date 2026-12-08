@@ -18,7 +18,7 @@ use std::sync::Arc;
 use either::Either;
 use miniscript::iter::{Tree, TreeLike};
 
-use crate::error::{Diagnostic, Error, Span};
+use crate::error::Span;
 use crate::impl_eq_hash;
 use crate::num::NonZeroPow2Usize;
 use crate::pattern::Pattern;
@@ -43,14 +43,6 @@ pub struct Program {
 }
 
 impl Program {
-    // Need for driver usage
-    pub(crate) fn new(items: &[Item], span: Span) -> Self {
-        Self {
-            items: Arc::from(items),
-            span,
-        }
-    }
-
     /// Access the items of the program.
     pub fn items(&self) -> &[Item] {
         &self.items
@@ -178,30 +170,9 @@ impl UseDecl {
         let path: PathBuf = self.path().iter().map(Identifier::as_str).collect();
         path.display().to_string()
     }
-
-    /// Extracts the Dependency Root Path Name (the very first segment) from this path.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `Diagnostic` if the use declaration path is completely empty.
-    pub fn drp_name(&self) -> Result<&str, Diagnostic> {
-        let parts: Vec<&str> = self.path().iter().map(Identifier::as_str).collect();
-        parts.first().copied().ok_or_else(|| {
-            Error::CannotParse {
-                msg: "Empty use path".to_string(),
-            }
-            .with_span(self.span)
-        })
-    }
-
-    pub(crate) fn set_path(&mut self, path: &[Identifier]) {
-        self.path = Vec::from(path)
-    }
 }
 
 // `span` are required because `UseDecl` hashing is context-dependent.
-// For instance, identical `use crate::...` paths differ between binary and library roots.
-// Tested by: `functional_tests::identical_crate_uses_in_different_package_roots_do_not_poison_resolution_cache`.
 impl_eq_hash!(UseDecl; visibility, path, items, span);
 
 /// Aliases the specific identifier of an imported type to a new, local identifier
@@ -1013,21 +984,6 @@ impl_require_feature!(Module {
 });
 
 impl Module {
-    /// Needed by the driver to wrap a single file into a module.
-    pub(crate) fn new(
-        file_id: usize,
-        visibility: Visibility,
-        name: ModuleName,
-        items: &[Item],
-    ) -> Module {
-        Self {
-            visibility,
-            name,
-            items: Arc::from(items),
-            span: Span::new(file_id, 0..0),
-        }
-    }
-
     pub fn visibility(&self) -> &Visibility {
         &self.visibility
     }

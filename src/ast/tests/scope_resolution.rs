@@ -17,18 +17,17 @@ fn duplicate_function_parameter_is_rejected() {
 }
 
 #[test]
-fn private_type_alias_from_dependency_does_not_leak() {
+fn private_type_alias_of_a_module_does_not_leak() {
     let result = analyze_multifile(vec![
         (
             "main.simf",
-            "use lib::A::helper; fn main() { helper(); let x: Secret = 0; }",
+            "mod A { type Secret = u32; pub fn helper() {} } use crate::A::helper; fn main() { helper(); let x: Secret = 0; }",
         ),
-        ("libs/lib/A.simf", "type Secret = u32; pub fn helper() {}"),
     ]);
 
     assert!(
         result.is_err(),
-        "private alias from another file leaked into root scope: {result:?}"
+        "private alias of a module leaked into root scope: {result:?}"
     );
 }
 
@@ -37,10 +36,8 @@ fn same_alias_name_in_different_modules_does_not_conflict_if_only_one_is_importe
     let result = analyze_multifile(vec![
         (
             "main.simf",
-            "use lib::A::Word; use lib::B::id; fn main() { let x: Word = 0; assert!(jet::is_zero_32(id(x))); }",
+            "mod A { pub type Word = u32; } mod B { pub type Word = u16; pub fn id(x: u32) -> u32 { x } } use crate::A::Word; use crate::B::id; fn main() { let x: Word = 0; assert!(jet::is_zero_32(id(x))); }",
         ),
-        ("libs/lib/A.simf", "pub type Word = u32;"),
-        ("libs/lib/B.simf", "pub type Word = u16; pub fn id(x: u32) -> u32 { x }"),
     ]);
 
     assert!(
@@ -51,14 +48,14 @@ fn same_alias_name_in_different_modules_does_not_conflict_if_only_one_is_importe
 
 #[test]
 fn main_must_be_defined_once_per_project() {
-    let result = analyze_multifile(vec![
-        ("main.simf", "use lib::A::helper; fn main() { helper(); }"),
-        ("libs/lib/A.simf", "fn main() {} pub fn helper() {}"),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { fn main() {} pub fn helper() {} } use crate::A::helper; fn main() { helper(); }",
+    )]);
 
     assert!(
         result.is_err(),
-        "Main function must be inside an entry file: {result:?}"
+        "A second `main` inside a module must be rejected: {result:?}"
     );
 }
 
@@ -81,9 +78,10 @@ fn test_local_definitions_visibility() {
 fn test_pub_use_propagation() {
     // Scenario: Re-exporting.
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {}"),
-        ("libs/lib/B.simf", "pub use crate::A::foo;"),
-        ("main.simf", "use lib::B::foo; fn main() { foo(); }"),
+        (
+            "main.simf",
+            "mod A { pub fn foo() {} } mod B { pub use crate::A::foo; } use crate::B::foo; fn main() { foo(); }",
+        ),
     ]);
 
     assert!(
@@ -95,11 +93,11 @@ fn test_pub_use_propagation() {
 #[test]
 fn test_private_import_encapsulation_error() {
     // Scenario: A private import cannot be re-exported.
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {}"),
-        ("libs/lib/B.simf", "use crate::A::foo;"), // <--- Private binding!
-        ("main.simf", "use lib::B::foo; fn main() {}"),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        // `B` binds `foo` privately.
+        "mod A { pub fn foo() {} } mod B { use crate::A::foo; } use crate::B::foo; fn main() {}",
+    )]);
 
     let err = result.expect_err("Private imports should not be accessible");
     assert!(err.contains("private") || err.contains("foo"));
@@ -108,10 +106,9 @@ fn test_private_import_encapsulation_error() {
 #[test]
 fn test_separated_type_aliases_and_functions() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub type bar = u32; pub fn bar() {}"),
         (
             "main.simf",
-            "use lib::A::bar; fn main() { bar(); let x: bar = 0; }",
+            "mod A { pub type bar = u32; pub fn bar() {} } use crate::A::bar; fn main() { bar(); let x: bar = 0; }",
         ),
     ]);
 
@@ -131,10 +128,10 @@ fn test_public_main_is_forbidden() {
 
 #[test]
 fn test_aliasing_to_main_is_forbidden() {
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub type bar = u32;"),
-        ("main.simf", "use lib::A::bar as main; fn main() {}"),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub type bar = u32; } use crate::A::bar as main; fn main() {}",
+    )]);
 
     let err = result.expect_err("Aliasing to main should be rejected");
     assert!(err.contains("Main") && err.contains("alias"));
@@ -143,13 +140,10 @@ fn test_aliasing_to_main_is_forbidden() {
 #[test]
 fn test_renaming_with_use() {
     // Expected: "bar" is usable, "foo" is not.
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {}"),
-        (
-            "main.simf",
-            "use lib::A::foo as bar; fn main() { bar(); foo(); }",
-        ),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub fn foo() {} } use crate::A::foo as bar; fn main() { bar(); foo(); }",
+    )]);
 
     let err = result.expect_err("Using the original unaliased name 'foo' should fail");
     assert!(err.contains("foo") && (err.contains("not defined") || err.contains("unresolved")));
@@ -158,10 +152,9 @@ fn test_renaming_with_use() {
 #[test]
 fn test_multiple_aliases_in_list() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {} pub fn baz() {}"),
         (
             "main.simf",
-            "use lib::A::{foo as bar, baz as qux}; fn main() { bar(); qux(); }",
+            "mod A { pub fn foo() {} pub fn baz() {} } use crate::A::{foo as bar, baz as qux}; fn main() { bar(); qux(); }",
         ),
     ]);
 
@@ -173,10 +166,10 @@ fn test_multiple_aliases_in_list() {
 
 #[test]
 fn test_alias_private_item_fails() {
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "fn secret() {}"),
-        ("main.simf", "use lib::A::secret as my_secret; fn main() {}"),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { fn secret() {} } use crate::A::secret as my_secret; fn main() {}",
+    )]);
 
     let err = result.expect_err("Aliasing a private item should fail");
     assert!(err.contains("secret") && err.contains("private"));
@@ -185,11 +178,9 @@ fn test_alias_private_item_fails() {
 #[test]
 fn test_deep_reexport_with_aliases() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn original() {}"),
-        ("libs/lib/B.simf", "pub use crate::A::original as middle;"),
         (
             "main.simf",
-            "use lib::B::middle as final_name; fn main() { final_name(); }",
+            "mod A { pub fn original() {} } mod B { pub use crate::A::original as middle; } use crate::B::middle as final_name; fn main() { final_name(); }",
         ),
     ]);
 
@@ -202,9 +193,10 @@ fn test_deep_reexport_with_aliases() {
 #[test]
 fn test_deep_reexport_private_link_fails() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn target() {}"),
-        ("libs/lib/B.simf", "use crate::A::target as hidden_alias;"),
-        ("main.simf", "use lib::B::hidden_alias; fn main() {}"),
+        (
+            "main.simf",
+            "mod A { pub fn target() {} } mod B { use crate::A::target as hidden_alias; } use crate::B::hidden_alias; fn main() {}",
+        ),
     ]);
 
     let err = result.expect_err("Private intermediate aliases should block resolution");
@@ -214,11 +206,9 @@ fn test_deep_reexport_private_link_fails() {
 #[test]
 fn test_plain_import_and_alias_to_same_name_is_rejected() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {}"),
-        ("libs/lib/B.simf", "pub fn foo() {}"),
         (
             "main.simf",
-            "use lib::A::foo; use lib::B::foo as foo; fn main() {}",
+            "mod A { pub fn foo() {} } mod B { pub fn foo() {} } use crate::A::foo; use crate::B::foo as foo; fn main() {}",
         ),
     ]);
 
@@ -228,13 +218,10 @@ fn test_plain_import_and_alias_to_same_name_is_rejected() {
 
 #[test]
 fn test_alias_cannot_reuse_local_definition_name() {
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn bar() {}"),
-        (
-            "main.simf",
-            "pub fn foo() {} use lib::A::bar as foo; fn main() {}",
-        ),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub fn bar() {} } pub fn foo() {} use crate::A::bar as foo; fn main() {}",
+    )]);
 
     let err = result.expect_err("Alias reusing a local name should fail");
     assert!(err.contains("foo") && err.contains("multiple times"));
@@ -246,11 +233,9 @@ fn test_private_alias_error_does_not_mask_duplicate_function_import() {
     // Scenario: Loading a private item fails, but we must STILL catch if a
     // secondary import tries to bind to the same name.
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn foo() {}"),
-        ("libs/lib/B.simf", "pub fn foo() {} type foo = u32;"),
         (
             "main.simf",
-            "use lib::A::foo; use lib::B::foo; fn main() {}",
+            "mod A { pub fn foo() {} } mod B { pub fn foo() {} type foo = u32; } use crate::A::foo; use crate::B::foo; fn main() {}",
         ),
     ]);
 
@@ -264,11 +249,9 @@ fn test_private_alias_error_does_not_mask_duplicate_function_import() {
 #[test]
 fn test_failed_alias_import_does_not_poison_following_imports() {
     let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn nope() {}"),
-        ("libs/lib/B.simf", "pub fn bar() {}"),
         (
             "main.simf",
-            "use lib::A::missing as foo; use lib::B::bar as foo; fn main() {}",
+            "mod A { pub fn nope() {} } mod B { pub fn bar() {} } use crate::A::missing as foo; use crate::B::bar as foo; fn main() {}",
         ),
     ]);
 
@@ -282,13 +265,10 @@ fn test_failed_alias_import_does_not_poison_following_imports() {
 
 #[test]
 fn test_local_function_cannot_reuse_alias_name() {
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub fn bar() {}"),
-        (
-            "main.simf",
-            "use lib::A::bar as foo; pub fn foo() {} fn main() {}",
-        ),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub fn bar() {} } use crate::A::bar as foo; pub fn foo() {} fn main() {}",
+    )]);
 
     let err = result.expect_err("Build should fail when a local definition reuses an alias name");
     assert!(err.contains("foo") && err.contains("multiple times"));
@@ -296,13 +276,10 @@ fn test_local_function_cannot_reuse_alias_name() {
 
 #[test]
 fn test_local_type_alias_cannot_reuse_alias_name() {
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub type bar = u32;"),
-        (
-            "main.simf",
-            "use lib::A::bar as foo; type foo = u64; fn main() {}",
-        ),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub type bar = u32; } use crate::A::bar as foo; type foo = u64; fn main() {}",
+    )]);
 
     let err = result.expect_err("Build should fail when a local definition reuses an alias name");
     assert!(err.contains("foo") && err.contains("multiple times"));

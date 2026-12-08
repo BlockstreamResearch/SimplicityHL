@@ -1,6 +1,20 @@
-use lib::left::get_left;
-use lib::right::get_right;
-use lib::base::BaseType;
+mod base {
+    pub type BaseType = u32;
+}
+
+mod left {
+    pub use crate::base::BaseType;
+    pub fn get_left() -> BaseType { 1 }
+}
+
+mod right {
+    pub use crate::base::BaseType;
+    pub fn get_right() -> BaseType { 2 }
+}
+
+use crate::left::get_left;
+use crate::right::get_right;
+use crate::base::BaseType;
 
 fn main() {
     let a: BaseType = get_left();

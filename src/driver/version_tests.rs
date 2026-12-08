@@ -1,11 +1,11 @@
-//! Multi-file enforcement of `simc "...";` directives: the entry file and every
-//! reachable dependency are checked. Semver matching itself is covered by
-//! `crate::version`'s unit tests.
+//! Enforcement of `simc "...";` directives through the driver, which checks
+//! the entry file. Semver matching itself is covered by `crate::version`'s
+//! unit tests.
 
-use crate::driver::tests::setup_graph_raw;
+use crate::driver::tests::build_crate;
 
 /// Builds the given files (with `{v}` replaced by the current compiler version)
-/// through the dependency-graph build, returning success and collected diagnostics.
+/// as a crate, returning success and collected diagnostics.
 fn build(files: &[(&str, &str)]) -> (bool, String) {
     // Ranges cannot name pre-releases, so an `-rc` compiler substitutes its base version.
     let v = env!("CARGO_PKG_VERSION").split('-').next().unwrap();
@@ -15,9 +15,9 @@ fn build(files: &[(&str, &str)]) -> (bool, String) {
         .collect();
 
     let refs: Vec<(&str, &str)> = owned.iter().map(|(p, c)| (*p, c.as_str())).collect();
-    let (graph_opt, _, _ws, diagnostics) = setup_graph_raw(refs);
+    let (program, diagnostics) = build_crate(&refs);
 
-    let ok = graph_opt.is_some() && !diagnostics.has_errors();
+    let ok = program.is_some() && !diagnostics.has_errors();
     (ok, diagnostics.to_string())
 }
 
@@ -37,100 +37,17 @@ fn assert_build_fails(expected_err: &str, files: &[(&str, &str)]) {
     );
 }
 
-/// A multi-file program whose every file declares a compatible directive compiles:
-/// each directive is checked and stripped, and the bodies still parse across `use`.
-#[test]
-fn mixed_valid_operators() {
-    assert_builds(&[
-        (
-            "main.simf",
-            r#"simc "^{v}";
-use lib::A::foo;
-fn main() {}"#,
-        ),
-        (
-            "libs/lib/A.simf",
-            r#"simc "={v}";
-use crate::B::foo;
-pub fn foo() {}"#,
-        ),
-        (
-            "libs/lib/B.simf",
-            r#"simc ">0.1.0";
-use crate::C::foo;
-pub fn foo() {}"#,
-        ),
-        (
-            "libs/lib/C.simf",
-            r#"simc "*";
-pub fn foo() {}"#,
-        ),
-    ]);
-}
-
 /// The entry file's directive is checked.
 #[test]
 fn main_too_old_fails() {
     assert_build_fails(
         "Incompatible compiler version",
-        &[
-            (
-                "main.simf",
-                r#"simc ">99.0.0";
-use lib::A::foo;
-fn main() {}"#,
-            ),
-            (
-                "libs/lib/A.simf",
-                r#"simc "={v}";
-pub fn foo() {}"#,
-            ),
-        ],
-    );
-}
-
-/// Every reachable dependency's directive is checked, not just the entry file.
-#[test]
-fn lib_too_old_fails() {
-    assert_build_fails(
-        "Incompatible compiler version",
-        &[
-            (
-                "main.simf",
-                r#"simc "={v}";
-use lib::A::foo;
-fn main() {}"#,
-            ),
-            (
-                "libs/lib/A.simf",
-                r#"simc ">99.0.0";
-pub fn foo() {}"#,
-            ),
-        ],
-    );
-}
-
-/// A file that is never imported is not checked, even with an incompatible directive.
-#[test]
-fn unreferenced_file_with_invalid_version_ignored() {
-    assert_builds(&[
-        (
+        &[(
             "main.simf",
-            r#"simc "={v}";
-use lib::A::foo;
-fn main() {}"#,
-        ),
-        (
-            "libs/lib/A.simf",
-            r#"simc "={v}";
-pub fn foo() {}"#,
-        ),
-        (
-            "libs/lib/B.simf",
             r#"simc ">99.0.0";
-pub fn unused() {}"#,
-        ),
-    ]);
+fn main() {}"#,
+        )],
+    );
 }
 
 /// An omitted directive is allowed through the driver: only a present directive is
@@ -216,19 +133,11 @@ simc "={v}";"#,
 fn invalid_syntax_main() {
     assert_build_fails(
         "Invalid version requirement",
-        &[
-            (
-                "main.simf",
-                r#"simc "foo";
-use lib::A::foo;
+        &[(
+            "main.simf",
+            r#"simc "foo";
 fn main() {}"#,
-            ),
-            (
-                "libs/lib/A.simf",
-                r#"simc "={v}";
-pub fn foo() {}"#,
-            ),
-        ],
+        )],
     );
 }
 

@@ -1,2 +1,0 @@
-pub use crate::module_b::TypeB;
-pub type TypeA = u32;

@@ -4,7 +4,6 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use chumsky::error::Error as ChumskyError;
@@ -55,9 +54,9 @@ pub struct Label {
 
 /// Where the diagnostic points.
 ///
-/// - `Code`: Inside a file, at a specific span. Normal case.
-/// - `File`: The whole file. E.g. "main must be in the entry file".
-/// - `Global`: The whole build. E.g. dependency cycle, missing crate root.
+/// - `Code` is a span inside a file, the normal case.
+/// - `File` is a whole file, for example "main must be in the entry file".
+/// - `Global` is the whole build, for example a missing crate root.
 #[derive(Debug, Clone)]
 pub enum Location {
     Code(Span),
@@ -404,7 +403,6 @@ pub struct DiagnosticManager {
 #[derive(Debug, Clone, Default)]
 struct DiagnosticIndex {
     identities: HashSet<String>,
-    source_order: HashMap<usize, usize>,
 }
 
 impl DiagnosticManager {
@@ -414,15 +412,6 @@ impl DiagnosticManager {
 
     pub(crate) fn with_sources(&mut self, sources: SourceMap) {
         self.sources = Some(sources);
-    }
-
-    pub(crate) fn with_source_order(&mut self, order: &[usize]) {
-        self.index.source_order = order
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(rank, file_id)| (file_id, rank))
-            .collect();
     }
 
     /// Extend existing errors with specific `Diagnostic`.
@@ -461,28 +450,19 @@ impl DiagnosticManager {
         &self.diags
     }
 
-    /// Diagnostics in deterministic dependency-and-source presentation order.
+    /// Diagnostics in deterministic presentation order.
+    /// They are sorted by file, in the order in which the files were loaded,
+    /// and then by position in the file.
     ///
-    /// The order is influenced by the linearized graph, where `file_rank` and
-    /// `location_rank` have the following meanings:
-    ///
-    /// | Rank | Value | Meaning |
-    /// |---|---|---|
-    /// | `file_rank` | `(0, file_id)` | Unranked file |
-    /// | `file_rank` | `(1, graph_rank)` | Dependency-graph file |
-    /// | `file_rank` | `(2, 0)` | Global diagnostic |
-    /// | `location_rank` | `0` | Whole-file diagnostic |
-    /// | `location_rank` | `1` | Code-span diagnostic |
-    /// | `location_rank` | `2` | Global diagnostic |
-    ///
-    /// Span (start and end variables), severity rank (see [`Severity`]), and `insertion_index` are self-documented.
+    /// The diagnostics about a whole file come before those about its code, and the global ones come last.
+    /// Diagnostics at one place keep the order in which they were accepted, errors before warnings.
     pub fn presentation_order(&self) -> Vec<&Diagnostic> {
         let mut indexed: Vec<_> = self.diags.iter().enumerate().collect();
         indexed.sort_by_key(|(insertion_index, diag)| {
-            let (file_rank, location_rank, start, end) = match diag.location {
-                Location::Code(span) => (self.source_rank(span.file_id), 1, span.start, span.end),
-                Location::File(file_id) => (self.source_rank(file_id), 0, 0, 0),
-                Location::Global => ((2, 0), 2, usize::MAX, usize::MAX),
+            let (file_id, location_rank, start, end) = match diag.location {
+                Location::Code(span) => (span.file_id, 1, span.start, span.end),
+                Location::File(file_id) => (file_id, 0, 0, 0),
+                Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
             };
             let severity_rank = match diag.severity {
                 Severity::Error => 0,
@@ -490,7 +470,7 @@ impl DiagnosticManager {
             };
 
             (
-                file_rank,
+                file_id,
                 location_rank,
                 start,
                 end,
@@ -499,14 +479,6 @@ impl DiagnosticManager {
             )
         });
         indexed.into_iter().map(|(_, diag)| diag).collect()
-    }
-
-    fn source_rank(&self, file_id: usize) -> (u8, usize) {
-        self.index
-            .source_order
-            .get(&file_id)
-            .copied()
-            .map_or((0, file_id), |rank| (1, rank))
     }
 
     pub fn sources(&self) -> Option<&SourceMap> {
@@ -796,30 +768,8 @@ pub enum Error {
     },
     MalformedSimcDirective,
     ReservedSimcKeyword,
-    DependencyPathNotFound {
-        path: PathBuf,
-    },
-    DependencyNotADirectory {
-        path: PathBuf,
-    },
-    ReservedDependencyKeyword {
-        keyword: String,
-    },
-    DuplicateDependencyAlias {
-        alias: String,
-        context: String,
-    },
-    LinearizationCycleDetected {
-        deps: Vec<String>,
-    },
-    InvalidDependencyIdentifier {
-        alias: String,
-    },
     Internal {
         msg: String,
-    },
-    UnknownLibrary {
-        name: String,
     },
     ArraySizeNonZero {
         size: usize,
@@ -863,16 +813,6 @@ pub enum Error {
     InvalidCast {
         source: ResolvedType,
         target: ResolvedType,
-    },
-    FileNotFound {
-        filename: PathBuf,
-    },
-    ExternalFileNotFound {
-        lib: String,
-        filename: PathBuf,
-    },
-    LocalFileImportedAsExternal {
-        path: PathBuf,
     },
     RedefinedItem {
         name: String,
@@ -1003,37 +943,9 @@ impl fmt::Display for Error {
                 f,
                 "`simc` is reserved for the compiler version directive, which must be the first item in the file and may appear at most once"
             ),
-            Error::DependencyPathNotFound { path } => write!(
-                f,
-                "Path not found: {}", path.display()
-            ),
-            Error::DependencyNotADirectory { path } => write!(
-                f,
-                "Path must be a directory: {}", path.display()
-            ),
-            Error::ReservedDependencyKeyword { keyword } => write!(
-                f,
-                "The '{keyword}' keyword is reserved and cannot be manually mapped. Use the builder's context definitions instead."
-            ),
-            Error::DuplicateDependencyAlias { alias, context } => write!(
-                f,
-                "Duplicate dependency mapping: alias '{alias}' is defined multiple times for context '{context}'"
-            ),
-            Error::LinearizationCycleDetected { deps } => write!(
-                f,
-                "Circular dependency detected: {:?}", deps.join(" -> ")
-            ),
-            Error::InvalidDependencyIdentifier { alias } => write!(
-                f,
-                "Invalid dependency alias '{alias}': must be a valid identifier and not a reserved keyword"
-            ),
             Error::Internal { msg } => write!(
                 f,
                 "INTERNAL ERROR: {msg}"
-            ),
-            Error::UnknownLibrary { name } => write!(
-                f,
-                "Unknown module or library '{name}'"
             ),
             Error::ArraySizeNonZero { size } => write!(
                 f,
@@ -1054,18 +966,6 @@ impl fmt::Display for Error {
             Error::Grammar{ msg } => write!(
                 f,
                 "Grammar error: {msg}"
-            ),
-            Error::FileNotFound { filename: path } => write!(
-                f,
-                "Local file `{}` not found", path.to_string_lossy()
-            ),
-            Error::ExternalFileNotFound { lib, filename: path } => write!(
-                f,
-                "File `{}` not found in external library `{}`", path.to_string_lossy(), lib
-            ),
-            Error::LocalFileImportedAsExternal { path } => write!(
-                f,
-                "File `{}` is part of the local project and must be imported using the `crate::` prefix", path.to_string_lossy()
             ),
             Error::Syntax { expected, label, found } => {
                 let found_text = found.clone().unwrap_or("end of input".to_string());
@@ -1101,7 +1001,7 @@ impl fmt::Display for Error {
             ),
             Error::MissingCrateKeyword => write!(
                 f,
-                "Imports must begin with the `{CRATE_STR}` keyword in single-file programs",
+                "Imports must begin with `{CRATE_STR}`",
             ),
             Error::MainNoInputs => write!(
                 f,
@@ -1414,14 +1314,13 @@ mod tests {
     #[test]
     fn insertion_and_presentation_orders_are_explicit_and_distinct() {
         let mut manager = DiagnosticManager::new();
-        manager.with_source_order(&[2, 1, 0]);
 
         manager.push(Diagnostic::global(Error::MainRequired));
+        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(2, 20..21)));
         manager.push(Diagnostic::warning(
             Error::MainNoInputs,
             Span::new(1, 10..12),
         ));
-        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(2, 20..21)));
         manager.push(Diagnostic::new(Error::MainRequired, Span::new(1, 10..12)));
 
         assert!(matches!(
@@ -1430,29 +1329,11 @@ mod tests {
         ));
 
         let presented = manager.presentation_order();
-        assert!(matches!(presented[0].location(), Location::Code(span) if span.file_id == 2));
-        assert!(matches!(presented[1].error(), Error::MainRequired));
-        assert!(matches!(presented[2].error(), Error::MainNoInputs));
+        assert!(matches!(presented[0].error(), Error::MainRequired));
+        assert!(matches!(presented[0].location(), Location::Code(span) if span.file_id == 1));
+        assert!(matches!(presented[1].error(), Error::MainNoInputs));
+        assert!(matches!(presented[2].location(), Location::Code(span) if span.file_id == 2));
         assert!(matches!(presented[3].location(), Location::Global));
-    }
-
-    #[test]
-    fn unranked_sources_precede_ranked_sources_without_key_collisions() {
-        let mut manager = DiagnosticManager::new();
-        manager.with_source_order(&[42]);
-
-        manager.push(Diagnostic::new(Error::MainRequired, Span::new(0, 0..1)));
-        manager.push(Diagnostic::new(Error::MainNoOutput, Span::new(42, 0..1)));
-
-        let presented = manager.presentation_order();
-        assert!(matches!(
-            presented[0].location(),
-            Location::Code(span) if span.file_id == 0
-        ));
-        assert!(matches!(
-            presented[1].location(),
-            Location::Code(span) if span.file_id == 42
-        ));
     }
 }
 
@@ -1461,9 +1342,8 @@ mod render_tests {
     use super::*;
 
     use crate::driver::MAIN_MODULE;
-    use crate::resolution::tests::canon;
     use crate::source::CanonSourceFile;
-    use crate::test_utils::TempWorkspace;
+    use crate::test_utils::{canon, TempWorkspace};
 
     use std::ffi::OsStr;
     use std::sync::Arc;

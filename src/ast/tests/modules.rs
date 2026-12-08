@@ -2,16 +2,10 @@ use super::analyze_multifile;
 
 #[test]
 fn test_public_nested_modules_are_accessible() {
-    let result = analyze_multifile(vec![
-        (
-            "libs/lib/A.simf",
-            "pub mod outer { pub mod inner { pub fn target() {} } }",
-        ),
-        (
-            "main.simf",
-            "use lib::A::outer::inner::target; fn main() {}",
-        ),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub mod outer { pub mod inner { pub fn target() {} } } } use crate::A::outer::inner::target; fn main() {}",
+    )]);
 
     assert!(
         result.is_ok(),
@@ -21,18 +15,12 @@ fn test_public_nested_modules_are_accessible() {
 
 #[test]
 fn test_private_inner_module_blocks_external_access() {
-    let result = analyze_multifile(vec![
+    let result = analyze_multifile(vec![(
+        "main.simf",
         // `outer` is public, but `inner` is private
         // Even though `target` is public, the private wall at `inner` blocks it.
-        (
-            "libs/lib/A.simf",
-            "pub mod outer { mod inner { pub fn target() {} } }",
-        ),
-        (
-            "main.simf",
-            "use lib::A::outer::inner::target; fn main() {}",
-        ),
-    ]);
+        "mod A { pub mod outer { mod inner { pub fn target() {} } } } use crate::A::outer::inner::target; fn main() {}",
+    )]);
 
     let err = result.expect_err("Private inner module must block access");
     assert!(err.contains("inner") && err.contains("private"));
@@ -43,10 +31,10 @@ fn test_private_inner_module_blocks_external_access() {
 fn test_importing_a_whole_module_allows_path_traversal() {
     // Scenario: Instead of importing the function, the user imports the module itself,
     // and then uses the module name as a prefix.
-    let result = analyze_multifile(vec![
-        ("libs/lib/A.simf", "pub mod math { pub fn add() {} }"),
-        ("main.simf", "use lib::A::math; fn main() { math::add(); }"),
-    ]);
+    let result = analyze_multifile(vec![(
+        "main.simf",
+        "mod A { pub mod math { pub fn add() {} } } use crate::A::math; fn main() { math::add(); }",
+    )]);
 
     assert!(
         result.is_ok(),
