@@ -50,30 +50,23 @@ A directory is checked only when a file below it is loaded, so an inline module 
 Module names are identifiers, so the character set is already restricted and there is no `-`/`_` conversion.
 
 Each file is loaded at most once.
-This rejects `mod main;` in `main.simf` and two declarations that reach one file through links.
+This rejects `mod main;` in `main.simf` and two declarations that reach one file through symbolic links.
 
 `use` never reads a file of the crate.
 `use` only looks names up in the module tree that `mod` declarations built.
-A `use` through a `--dep` alias still loads dependency files until MOD-2.
 
 A file is part of the crate only if a `mod` declares it.
 An undeclared `x.simf` or `x/mod.simf` is never opened.
-If a `use crate::x::...` fails, the compiler only checks whether `x.simf`, `x/mod.simf` or `x/` exists, to suggest the
-`mod x;` to add.
+Suggesting the `mod x;` to add when a `use crate::x::...` fails is left to DIAG.
 
-#### The crate directory and `--project-root`
+#### The crate directory
 
 The crate root in MOD-1 is defined by passing the file that is passed to `simc` for the compilation. `simc foo.simf`
 makes `foo.simf` the root of the crate, whatever it's named.
-In other words, the directory of the crate root file plays the role of that project root.
-It anchors the module tree, and module files must stay inside it.
+The directory of the crate root file anchors the module tree, and module files must stay inside it.
 
 A manifest that names the crate root is a question for MOD-2 or a build tool, because only crates with several roots
 need one.
-
-So `--project-root` no longer changes where module files are found.
-A module's file must not depend on a command-line flag.
-The flag stays the default context of `--dep`, and the entry file must still be inside it.
 
 #### Paths
 
@@ -85,10 +78,8 @@ The flag stays the default context of `--dep`, and the entry file must still be 
 `super::super::a` goes up twice.
 `super` cannot go above the crate root.
 
-Any other first segment names a `--dep` dependency.
-With `--dep math=<dir>`, a `use` path that starts with `math::` goes to that dependency.
-For example, `use math::arith::func;` (`func()` is called within the code), with `--dep math=libs/math` flag loads
-`libs/math/arith.simf`.
+Any other first segment is an error.
+Naming another crate is MOD-2.
 
 `self`, `super`, `crate`, `use`, `mod`, `pub` are reserved keywords. There are no glob imports and no qualified paths in
 expressions.
@@ -227,8 +218,8 @@ source order.
 For functions, type aliases and imports, that's the same place master reports.
 
 For modules it isn't.
-Master reports `ModuleRedefined` at the **first** `mod x {}` (snippet below, line 1), while the branch reports it at the
-second (snippet below, line 2).
+Master reports `ModuleRedefined` at the start of the file (snippet below, line 1), while the branch reports it at the
+second `mod x {}` (snippet below, line 2).
 
 ```rust
 mod x {}
@@ -239,10 +230,12 @@ On master an item sees only the definitions above it, so every program that mast
 their uses.
 Such a program keeps its source order in pass 3, so it compiles to the same program, debug symbols included.
 
-Existing programs see two changes:
+Existing programs see four changes:
 
 - programs rejected only because of the order of their items now compile;
-- a function that calls itself is reported as `RecursiveFunction` instead of as an undefined function.
+- a function that calls itself is reported as `RecursiveFunction` instead of as an undefined function;
+- `self` and `super` are keywords, so they can no longer name a function, type, variable or module;
+- a `use` no longer loads a file, and `--dep` is removed.
 
 Item order does not reach the CMR (see `doc/architecture.md`).
 With `--debug`, debug symbols are numbered in the order in which analysis reaches the calls, so a reordered program can
@@ -265,7 +258,8 @@ Resolving by identity needs no order of modules, so MOD-1 does not sort them. Cr
 #### Diagnostics
 
 All of the above are collected without stopping at the first one.
-A module whose file fails to load stays in the tree without items, so paths into it are not reported again.
+A module whose file is missing, ambiguous, outside the crate directory or loaded already stays in the tree without
+items, so paths into it are not reported again.
 
 Each import cycle is reported once, as one strongly connected component of the imports that stayed unresolved.
 An import that could only import itself, such as `use crate::typo;` at the crate root, is reported as not found.
@@ -287,81 +281,25 @@ Examples of error for common situations:
 | A type alias or enum defined in terms of itself                                 | `RecursiveAlias`, once for a simple cycle                              | the type that closes the cycle     |
 | `pub use` of a private item or module                                           | `PrivateItemReexported`                                                | the `use`                          |
 | `super` above the crate root                                                    | `SuperAboveCrateRoot`                                                  | the `use`                          |
-| A `--dep` alias named `self` or `super`                                         | `DependencyAliasIsPathRoot`: rename the dependency                     | the command line                   |
-| `mod x;` in a `--dep` dependency file                                           | `ModuleDeclInDependency`                                               | the declaration                    |
-| A path of the entry crate into a generated `unit_N` module                      | `ModuleNotFound` or `UnresolvedItem`                                   | the `use`                          |
-| `mod x;` compiled from a single string (`TemplateProgram::new`)                 | `ModuleFileNotLoaded`: suggests `mod x { ... }`                        | the declaration                    |
+| A `use` path that starts with another name                                      | `MissingCrateKeyword`                                                  | the `use`                          |
+| `mod x;` compiled from a single string (`TemplateAst::new`)                     | `ModuleFileNotLoaded`: suggests `mod x { ... }`                        | the declaration                    |
 | An enum in a module file                                                        | `Grammar`: enums only at the top level of the root file                | the enum                           |
-
-Note regarding `unit_N`: with `--dep`, each dependency file is wrapped as `mod unit_N { ... }` at the top level, where N
-is the file's source id.
-It is a responsibility of MOD-2 to get rid of `unit_N`.
 
 Note regarding enums: it is responsibility of MOD-2 and TYPE-2 to make enums "work".
 
-#### Dependencies (`--dep`)
+#### Dependencies
 
-MOD-1 does not need crate identity, and it changes `--dep` only where noted below.
-Dependencies keep the file-based form until MOD-2 gives them crate roots and a `CrateId`.
-So that is MOD-2's constraint entirely.
-
-Inside a dependency, each file is a module, and `use alias::dir::file::item` loads `dir/file.simf`.
-So, dependencies keep this file-based form. `use alias::dir::file::item` loads only `dir/file.simf`.
-Other form is responsibility of MOD-2 as well.
-
-Within a dependency, `use crate::dir::file::item` loads from that dependency's own root, as before.
-So under one flag, `use crate::b::x;` loads `b.simf` in a dependency file and must name a declared module in the entry
-crate.
-
-`self::` works inside a dependency file. `super` cannot leave the file.
-
-A dependency file cannot declare `mod x;`.
-Making it a module tree needs a crate root, which is MOD-2's question of library and entry roles.
-
-A dependency cannot import a file of the entry crate.
-The entry crate is loaded only through `mod`.
-
-A dependency path in a module file of the entry crate is resolved from that file, so it gets the `--dep` contexts of the
-file's location.
-
-When flattened, each dependency file still becomes `mod unit_N { ... }`, placed before the entry crate's items.
-If the entry crate binds that name at its top level, the generated name gets `_` appended until it is free.
-
-For example, this fixture on the current master:
-
-```rust
-use lib::module::add;
-
-mod unit_1 {}
-
-fn main() {}
-```
-
-Compiles because the entry file is wrapped in `mod unit_0`, so its `unit_1` is really `unit_0::unit_1` and never meets
-the dependency's `unit_1`. (this is how it works on the current master)
-
-With MOD-1, it would change to appending `_` until the name is free.
-This is stab for compatibility purposes and expected to be removed in MOD-2.
-
-The entry crate cannot name a generated module.
-A dependency is reached only through its `--dep` alias, and naming `unit_N` would skip the `--dep` context of a
-dependency's own dependencies.
-The names stay valid in the flattened program, which has no `--dep`.
-
-`N` is a source id.
-The entry crate's module files are loaded before any dependency file, and a dependency module's name `unit_N` uses that
-number.
-So adding a `mod x;` gives every dependency file a higher id, and every `unit_N` shifts.
-
-That is more instability for dependency paths, which are not canonical until MOD-2 anyway.
+MOD-1 removes the file-based dependencies. 
+The `--dep` and `--project-root` flags, and the `unit_N` modules that were generated for dependency files.
+A program is one crate until MOD-2 brings dependencies back as crates with root files of their own.
 
 #### Flattening
 
-The entry crate's items stay at the top level of the flattened program, with each `mod x;` replaced by `mod x { ... }`.
+The items of the root file stay at the top level of the flattened program, with each `mod x;` replaced by `mod x { ... }`.
 Name resolution does not change the flattened program, which keeps the source order.
 So `fn main` stays at the root, and enums of the root file survive flattening (issue #380).
 
-Flattening a program without dependencies is idempotent: `flatten(flatten(p)) == flatten(p)`.
+Flattening is idempotent: `flatten(flatten(p)) == flatten(p)`.
 
 The flattened program compiles to the same CMR as the multi-file one.
 
@@ -369,8 +307,8 @@ The flattened program compiles to the same CMR as the multi-file one.
 
 In scope:
 `mod x;`, the file layout, `crate::`/`self::`/`super::`, the visibility rule, position-independent name resolution with
-cyclic `use`, cycle, recursion and file diagnostics, recovery from broken and private imports, flattening, and keeping
-`--dep` working.
+cyclic `use`, cycle, recursion and file diagnostics, recovery from broken and private imports, flattening, removing the
+file-based `--dep` dependencies, and removing the `-Z imports` gate.
 
 Out of scope:
 crates and `CrateId` (MOD-2), compatibility (MOD-3), enums outside the root file and nominal type identity (TYPE-2),
