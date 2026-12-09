@@ -233,8 +233,12 @@ fn bitcoin_spend_utxo() {
     activate_simplicity(&rpc, &wallet);
 
     spend_p2pk(&rpc, &wallet);
+    marker_amount::exercise(&rpc, &wallet);
     spend_hash_loop(&rpc, &wallet);
 }
+
+#[path = "bitcoin_spend_utxo/marker_amount.rs"]
+mod marker_amount;
 
 /// A cost one weight unit over the budget needs an empty padding item, where an annex
 /// would need its tag byte.
