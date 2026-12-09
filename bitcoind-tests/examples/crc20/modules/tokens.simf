@@ -1,0 +1,33 @@
+use crate::fields::{Digits, Ticker, positive, ticker};
+
+pub fn deploy(ctx: Ctx8, tick: Ticker, supply: Digits) -> Ctx8 {
+    // deploy","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x6465706c6f79222c227469636b223a22);
+    let ctx: Ctx8 = ticker(ctx, tick, false);
+    // ","max":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c226d6178223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let ctx: Ctx8 = positive(ctx, supply, 184467440737); // whole units at 100,000,000 atoms each
+    // ","type":"bonding
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x222c2274797065223a22626f6e64696e);
+    jet::sha_256_ctx_8_add_1(ctx, 0x67)
+}
+
+pub fn mint(ctx: Ctx8, tick: Ticker) -> Ctx8 {
+    // mint","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x6d696e74222c2274);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x69636b22);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    ticker(ctx, tick, false)
+}
+
+pub fn transfer(ctx: Ctx8, tick: Ticker, atoms: Digits, limit: u64) -> Ctx8 {
+    // transfer","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x7472616e73666572222c227469636b22);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    let ctx: Ctx8 = ticker(ctx, tick, false);
+    // ","amt":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22616d74223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    positive(ctx, atoms, limit)
+}

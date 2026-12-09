@@ -94,6 +94,10 @@ impl Leaf {
         let program =
             CompiledProgram::new(source, arguments, false, Box::new(BitcoinJetHinter::new()))
                 .unwrap();
+        Self::from_program(program)
+    }
+
+    fn from_program(program: CompiledProgram) -> Self {
         // The tapleaf script is the program's CMR.
         let script = ScriptBuf::from_bytes(program.commit().cmr().as_ref().to_vec());
         let leaf_version = taproot::LeafVersion::from_consensus(SIMPLICITY_LEAF_VERSION).unwrap();
@@ -233,8 +237,16 @@ fn bitcoin_spend_utxo() {
     activate_simplicity(&rpc, &wallet);
 
     spend_p2pk(&rpc, &wallet);
+    marker_amount::exercise(&rpc, &wallet);
+    crc20_marker::exercise(&rpc, &wallet);
     spend_hash_loop(&rpc, &wallet);
 }
+
+#[path = "bitcoin_spend_utxo/marker_amount.rs"]
+mod marker_amount;
+
+#[path = "bitcoin_spend_utxo/crc20_marker.rs"]
+mod crc20_marker;
 
 /// A cost one weight unit over the budget needs an empty padding item, where an annex
 /// would need its tag byte.

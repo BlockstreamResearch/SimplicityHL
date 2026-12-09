@@ -1,0 +1,45 @@
+pub type Ticker = List<u8, 128>;
+pub type Digits = List<u8, 32>;
+
+fn between(byte: u8, low: u8, high: u8) -> bool {
+    match jet::le_8(low, byte) { true => jet::le_8(byte, high), false => false, }
+}
+
+fn either(a: bool, b: bool) -> bool {
+    match a { true => true, false => b, }
+}
+
+fn tick_byte(byte: u8, state: (Ctx8, u8, bool)) -> (Ctx8, u8, bool) {
+    let (ctx, n, lower_only): (Ctx8, u8, bool) = state;
+    let upper: bool = match lower_only { true => false, false => between(byte, 65, 90), };
+    let letter: bool = either(upper, between(byte, 97, 122));
+    let punctuation: bool = either(jet::eq_8(byte, 45), jet::eq_8(byte, 95));
+    let ok: bool = either(letter, either(between(byte, 48, 57), punctuation));
+    assert!(ok);
+    let (_, n): (bool, u8) = jet::increment_8(n);
+    (jet::sha_256_ctx_8_add_1(ctx, byte), n, lower_only)
+}
+
+pub fn ticker(ctx: Ctx8, tick: Ticker, lower_only: bool) -> Ctx8 {
+    let (ctx, n, _): (Ctx8, u8, bool) = fold::<tick_byte, 128>(tick, (ctx, 0, lower_only));
+    assert!(between(n, 1, 64));
+    ctx
+}
+
+fn digit(byte: u8, state: (Ctx8, u64)) -> (Ctx8, u64) {
+    let (ctx, value): (Ctx8, u64) = state;
+    assert!(between(byte, 48, 57));
+    let (_, d): (bool, u8) = jet::subtract_8(byte, 48);
+    let next: u128 = jet::full_multiply_64(value, 10, jet::left_pad_low_8_64(d), 0);
+    let (high, low): (u64, u64) = <u128>::into(next);
+    assert!(jet::eq_64(high, 0));
+    assert!(jet::lt_64(0, low)); // also rejects a leading zero
+    (jet::sha_256_ctx_8_add_1(ctx, byte), low)
+}
+
+pub fn positive(ctx: Ctx8, digits: Digits, limit: u64) -> Ctx8 {
+    let (ctx, value): (Ctx8, u64) = fold::<digit, 32>(digits, (ctx, 0));
+    assert!(jet::lt_64(0, value));
+    assert!(jet::le_64(value, limit));
+    ctx
+}

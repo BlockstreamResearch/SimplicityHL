@@ -1,0 +1,46 @@
+// Authenticate a positive decimal amount in a readable CRC20 order in output zero.
+// The signature authorizes this transaction. A ledger applies the order to its reserves.
+// Canonical payload: {"p":"crc-20","op":"swap","exe":"axbt,leaf","amt":"<digits>","slip":"2"}
+fn digit(byte: u8, state: (Ctx8, u64, u8)) -> (Ctx8, u64, u8) {
+    let (ctx, value, count): (Ctx8, u64, u8) = state;
+    assert!(jet::le_8(48, byte));
+    assert!(jet::le_8(byte, 57));
+    let (_, d): (bool, u8) = jet::subtract_8(byte, 48);
+    let next: u128 = jet::full_multiply_64(value, 10, jet::left_pad_low_8_64(d), 0);
+    let (high, low): (u64, u64) = <u128>::into(next);
+    assert!(jet::eq_64(high, 0));
+    // Reject a leading zero. Zeros following a nonzero digit are valid.
+    assert!(jet::lt_64(0, low));
+    let (_, count): (bool, u8) = jet::increment_8(count);
+    (jet::sha_256_ctx_8_add_1(ctx, byte), low, count)
+}
+
+fn order_amount(digits: List<u8, 32>, length: u8) -> u64 {
+    assert!(jet::le_8(1, length));
+    assert!(jet::le_8(length, 20));
+    let (_, payload_size): (bool, u8) = jet::add_8(length, 64);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x6a);
+    let ctx: Ctx8 = match jet::le_8(payload_size, 75) {
+        true => ctx,
+        false => jet::sha_256_ctx_8_add_1(ctx, 0x4c),
+    };
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, payload_size);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, 0x7b2270223a226372632d3230222c226f70223a2273776170222c22657865223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x22617862742c6c656166222c22616d74);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let (ctx, amount, count): (Ctx8, u64, u8) = fold::<digit, 32>(digits, (ctx, 0, 0));
+    assert!(jet::eq_8(count, length));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22736c697022);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x3a223222);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x7d);
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::output_script_hash(0))));
+    assert!(jet::eq_64(unwrap(jet::output_value(0)), 0));
+    amount
+}
+
+fn main() {
+    let amount: u64 = order_amount(witness::DIGITS, witness::LENGTH);
+    assert!(jet::le_64(amount, param::MAX_AMOUNT));
+    jet::bip_0340_verify((param::OWNER, jet::sig_all_hash()), witness::SIGNATURE)
+}

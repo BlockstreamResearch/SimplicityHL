@@ -1,0 +1,39 @@
+simc "=0.10.0";
+use crc20::envelope::{begin, finish};
+use crc20::fields::{Digits, Ticker};
+use crc20::tokens::{deploy as deploy_bonding, mint, transfer};
+use crc20::cdp::{deploy as deploy_cdp, open, close};
+use crc20::swap::{execute, init};
+use crc20::governance::vote;
+
+enum Operation {
+    DeployBonding(Ticker, Digits),
+    Mint(Ticker),
+    Transfer(Ticker, Digits),
+    DeployCdp(Ticker),
+    Open(Ticker),
+    Close(Ticker),
+    SwapInit(Ticker, Ticker, Digits, Digits, Digits, bool, Option<u16>),
+    SwapExe(Ticker, Ticker, Digits, u16, Option<u64>),
+    Vote(bool, Digits),
+}
+
+fn main() {
+    let size: u16 = witness::PAYLOAD_SIZE;
+    let ctx: Ctx8 = begin(size);
+    let ctx: Ctx8 = match witness::OPERATION {
+        Operation::DeployBonding(t: Ticker, max: Digits) => deploy_bonding(ctx, t, max),
+        Operation::Mint(t: Ticker) => mint(ctx, t),
+        Operation::Transfer(t: Ticker, a: Digits) => transfer(ctx, t, a, param::MAX_AMOUNT),
+        Operation::DeployCdp(t: Ticker) => deploy_cdp(ctx, t),
+        Operation::Open(t: Ticker) => open(ctx, t),
+        Operation::Close(t: Ticker) => close(ctx, t),
+        Operation::SwapInit(x: Ticker, y: Ticker, a: Digits, b: Digits, lock: Digits, full: bool, slip: Option<u16>) =>
+            init(ctx, x, y, a, b, lock, full, slip, param::MAX_AMOUNT),
+        Operation::SwapExe(x: Ticker, y: Ticker, a: Digits, slip: u16, price: Option<u64>) =>
+            execute(ctx, x, y, a, slip, price, param::MAX_AMOUNT),
+        Operation::Vote(up: bool, stake: Digits) => vote(ctx, up, stake, param::MAX_AMOUNT),
+    };
+    finish(ctx, size);
+    jet::bip_0340_verify((param::OWNER, jet::sig_all_hash()), witness::SIGNATURE)
+}
