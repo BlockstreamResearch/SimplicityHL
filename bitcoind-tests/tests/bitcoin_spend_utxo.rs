@@ -1,6 +1,9 @@
 //! Pinned node: Bitcoin Inquisition `v29.2-inq-simplicity`
 //! (https://github.com/delta1/bitcoin/releases/tag/v29.2-inq-simplicity).
 
+#[path = "bitcoin_spend_utxo/axbt_alpha.rs"]
+mod axbt_alpha;
+
 use std::collections::HashMap;
 use std::str::FromStr;
 
@@ -234,6 +237,7 @@ fn bitcoin_spend_utxo() {
 
     spend_p2pk(&rpc, &wallet);
     spend_hash_loop(&rpc, &wallet);
+    axbt_alpha::spend_all_tiers(&rpc, &wallet);
 }
 
 /// A cost one weight unit over the budget needs an empty padding item, where an annex
