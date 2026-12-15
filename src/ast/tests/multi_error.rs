@@ -144,6 +144,36 @@ fn enum_payload_types() {
 }
 
 #[test]
+fn statement_position_requires_a_unit_expression() {
+    assert_errors(
+        "fn helper() -> u32 { 0 }
+         fn main() {
+             let value: u32 = {
+                 let x: u32 = helper();
+                 helper();
+                 x
+             };
+         }",
+        &["Expected expression of type `()`, found type `u32`"],
+    );
+}
+
+#[test]
+fn errors_after_a_failed_expression_statement() {
+    assert_errors(
+        "fn helper() -> u32 { 0 }
+         fn main() {
+             let _: u32 = { helper(); missing; true };
+         }",
+        &[
+            "Expected expression of type `()`, found type `u32`",
+            "Variable `missing` is not defined",
+            "Expected expression of type `u32`, found type `bool`",
+        ],
+    );
+}
+
+#[test]
 fn failed_check_does_not_stop_the_next_statement() {
     assert_errors(
         "fn main() {

@@ -1,36 +1,26 @@
 use crate::parse;
-use crate::types::{ResolvedType, TypeDeconstructible};
+use crate::types::{ResolvedType, TypeConstructible};
 
 use super::super::recovery::Failure;
 use super::super::scope::Scope;
 use super::super::{Assignment, Expression, Statement};
 use super::AbstractSyntaxTree;
 
-impl AbstractSyntaxTree for Statement {
-    type From = parse::Statement;
-
-    fn analyze(from: &Self::From, ty: &ResolvedType, scope: &mut Scope) -> Result<Self, Failure> {
-        assert!(ty.is_unit(), "Statements cannot return anything");
+impl Statement {
+    pub(super) fn analyze(from: &parse::Statement, scope: &mut Scope) -> Result<Self, Failure> {
         match from {
             parse::Statement::Assignment(assignment) => {
-                Assignment::analyze(assignment, ty, scope).map(Self::Assignment)
+                Assignment::analyze(assignment, scope).map(Self::Assignment)
             }
             parse::Statement::Expression(expression) => {
-                Expression::analyze(expression, ty, scope).map(Self::Expression)
+                Expression::analyze(expression, &ResolvedType::unit(), scope).map(Self::Expression)
             }
         }
     }
 }
 
-impl AbstractSyntaxTree for Assignment {
-    type From = parse::Assignment;
-
-    fn analyze(from: &Self::From, ty: &ResolvedType, scope: &mut Scope) -> Result<Self, Failure> {
-        assert!(ty.is_unit(), "Assignments cannot return anything");
-        // The assignment is a statement that returns nothing.
-        //
-        // However, the expression evaluated in the assignment does have a type,
-        // namely the type specified in the assignment.
+impl Assignment {
+    fn analyze(from: &parse::Assignment, scope: &mut Scope) -> Result<Self, Failure> {
         let ty_expr = scope.resolve_or_never(from.ty(), from);
         let expression = Expression::analyze(from.expression(), &ty_expr, scope);
 
