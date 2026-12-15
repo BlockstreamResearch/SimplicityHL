@@ -18,7 +18,6 @@ trait AbstractSyntaxTree: Sized {
     /// and convert it into a component of the abstract syntax tree.
     ///
     /// Check if the analyzed expression is of the expected type.
-    /// Statements return no values so their expected type is always unit.
     fn analyze(from: &Self::From, ty: &ResolvedType, scope: &mut Scope) -> Result<Self, Failure>;
 }
 
