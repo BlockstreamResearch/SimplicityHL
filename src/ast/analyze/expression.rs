@@ -65,9 +65,8 @@ impl AbstractSyntaxTree for Expression {
             parse::ExpressionInner::Block(statements, expression) => {
                 let (ast_statements, ast_expression) =
                     scope.in_block(|scope| -> Result<_, Failure> {
-                        let ast_statements = scope.analyze_all(statements.iter(), |s, scope| {
-                            Statement::analyze(s, &ResolvedType::unit(), scope)
-                        });
+                        let ast_statements =
+                            scope.analyze_all(statements.iter(), Statement::analyze);
                         let ast_expression = match expression {
                             Some(expression) => Expression::analyze(expression, ty, scope)
                                 .map(Arc::new)
