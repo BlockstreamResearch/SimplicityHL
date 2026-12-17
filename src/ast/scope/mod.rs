@@ -51,8 +51,12 @@ impl Default for Scope {
 
 impl Scope {
     pub(super) fn new(jet_hinter: Box<dyn JetHinter>) -> Self {
+        Self::with_modules(ModuleTree::default(), jet_hinter)
+    }
+
+    fn with_modules(modules: ModuleTree, jet_hinter: Box<dyn JetHinter>) -> Self {
         Self {
-            modules: ModuleTree::default(),
+            modules,
             locals: Locals::default(),
             inputs: ProgramInputs::default(),
             is_main: false,
