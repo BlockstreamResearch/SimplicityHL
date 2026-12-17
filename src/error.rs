@@ -903,6 +903,9 @@ pub enum Error {
     ModuleNotFound {
         name: ModuleName,
     },
+    NotAModule {
+        name: ModuleName,
+    },
     ModuleIsPrivate {
         name: ModuleName,
     },
@@ -1134,6 +1137,10 @@ impl fmt::Display for Error {
             Error::ModuleNotFound { name } => write!(
                 f,
                 "Module `{name}` not found"
+            ),
+            Error::NotAModule { name } => write!(
+                f,
+                "`{name}` is a type, not a module"
             ),
             Error::ModuleIsPrivate { name } => write!(
                 f,

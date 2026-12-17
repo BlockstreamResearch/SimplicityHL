@@ -1,0 +1,5 @@
+// error: NotAModule
+// flags: imports
+type a = u8;
+use crate::a::f;
+fn main() {}
