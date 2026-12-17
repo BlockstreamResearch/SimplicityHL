@@ -39,6 +39,10 @@ pub enum Parity {
     Odd,
 }
 
+// Import through a module alias before declaring the alias and its target.
+use crate::arith::quadruple;
+use crate::math::ops as arith;
+
 // Modules: nested, public and private items, `use` inside a module
 mod math {
     pub mod ops {
@@ -74,8 +78,7 @@ mod math {
     }
 }
 
-// Single import, list import, and `as` aliases
-use crate::math::ops::quadruple;
+// List imports and `as` aliases
 use crate::math::{add_three as sum3, parity};
 use crate::math::ops::{add, quadruple as times_four};
 
