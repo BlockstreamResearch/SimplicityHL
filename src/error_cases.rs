@@ -105,6 +105,7 @@ coverage! {
     WitnessOutsideMain => Tested,
     ModuleRedefined => Tested,
     ModuleNotFound => Tested,
+    NotAModule => Tested,
     ModuleIsPrivate => Tested,
     ArgumentMissing => Tested,
     ArgumentTypeMismatch => Tested,
