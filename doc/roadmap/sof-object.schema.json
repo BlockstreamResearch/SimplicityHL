@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Simplicity object, JSON version 0",
+  "description": "A compiled body that takes its parameters as input, and the types of its parameters and witnesses. See IR.md, IR-2.",
+  "$comment": "Not checkable here: body_cmr is the CMR of the decoded body; every type is in canonical text form; params are sorted by name, and the names are unique; witnesses has one entry per witness node of the body, in non-sharing post order; sources lists the entry file first, then the files it loads, sorted by path. Unknown fields are allowed, so a new optional field does not change sof_version.",
+  "type": "object",
+  "required": ["sof_version", "jet_set", "body", "body_cmr", "params", "witnesses"],
+  "properties": {
+    "sof_version": {
+      "description": "Version of the format.",
+      "const": 0
+    },
+    "jet_set": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "description": "The jet set the body is decoded with.",
+          "enum": ["bitcoin", "elements"]
+        }
+      }
+    },
+    "body": {
+      "description": "The body f : P -> 1 in Simplicity's bit encoding without witness data, in base64 (RFC 4648, padded).",
+      "type": "string",
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "minLength": 4
+    },
+    "body_cmr": {
+      "description": "CMR of the body f, the same for every instance. Not the CMR of a linked program.",
+      "$ref": "#/$defs/hash32"
+    },
+    "source_language": {
+      "description": "The language of every source_type, such as simplicityhl.",
+      "type": "string",
+      "minLength": 1
+    },
+    "params": {
+      "description": "The parameters, sorted by name, in the order of P.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/decl" }
+    },
+    "witnesses": {
+      "description": "The witness nodes of the body, in non-sharing post order.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/decl" }
+    },
+    "provenance": {
+      "description": "What the object was compiled from. Linkers ignore it.",
+      "type": "object",
+      "required": ["compiler", "compiler_version", "sources"],
+      "properties": {
+        "compiler": {
+          "description": "The compiler, such as simc.",
+          "type": "string",
+          "minLength": 1
+        },
+        "compiler_version": {
+          "description": "The exact compiler version.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sources": {
+          "description": "The entry file first, then the files it loads, sorted by path.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/source" }
+        },
+        "repository": {
+          "description": "Where to fetch the sources.",
+          "type": "object",
+          "required": ["url", "commit"],
+          "properties": {
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^\\s]+$"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash32": {
+      "description": "32 bytes as lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "type_text": {
+      "description": "A Simplicity type in canonical text form: 1, 2, 2^N, A+B, A*B, A? and parentheses.",
+      "type": "string",
+      "pattern": "^[0-9^+*?()]+$"
+    },
+    "decl": {
+      "type": "object",
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "description": "The name as the source spells it.",
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "type": { "$ref": "#/$defs/type_text" },
+        "source_type": {
+          "description": "The type as the source language writes it. Linkers ignore it.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "description": "Relative to the directory of the entry file, with / separators.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "description": "SHA-256 of the file's bytes.",
+          "$ref": "#/$defs/hash32"
+        }
+      }
+    }
+  }
+}

@@ -37,7 +37,7 @@ Our highest priorities right now (Q4 2026) are:
 * the module system `MOD-1` and `MOD-2` (blocking nominal typing, which is blocking "working enums")
 * Bitcoin support `CFG-2`
 * Compiler diagnostics `DIAG`
-* The object file format `IR-3`
+* The object file format `IR-2`
 
 # All Features
 
@@ -49,7 +49,7 @@ items.
 |--------|---------------------------------------|--------------------------------------------------------------------|---------------|--------------|-----|
 | MOD    | [Module system](MOD.md)               | Rust-2018-style modules, external crates, content-based identity   | —             | -            | -   |
 | MOD-1  | Internal modules                      | `mod x;` loads `x.simf` or `x/mod.simf`; `use` only imports names  | —             | Proposed     | -   |
-| MOD-2  | External crates                       | Dependency crates identified by Merkle-style `CrateId` hash        | MOD-1,  IR-2  | Needs design | -   |
+| MOD-2  | External crates                       | Dependency crates identified by Merkle-style `CrateId` hash        | MOD-1,  IR-3  | Needs design | -   |
 | MOD-3  | External crates 2                     | Some notion of crate "compatibility", semver rules, etc            | MOD-2         | Needs design | -   |
 | TYPE   | [Type system](TYPE.md)                | Stronger notions of type identity and inference                    | —             | -            | -   |
 | TYPE-1 | Better type theory                    | `more-tt`-based type theory; type inference                        | -             | Needs design | —   |
@@ -58,16 +58,16 @@ items.
 | TYPE-4 | Object hashes                         | Standard hashes of SimplictiyHL objects that cannot be collided    | TYPE-2        | Needs design | —   |
 | IR     | [Intermediate representations](IR.md) | Compiler output, object format, etc                                | —             | -            | -   |
 | IR-1   | Parameters and Witnesses              | Coherent design for parameters, witnesses, and constants           | —             | Proposed     | -   |
-| IR-2   | Canonical CMR                         | Simplicity expression that computes the CMR for other expressions  | IR-1          | Needs design | -   |
-| IR-3   | "Object file" format                  | Format for "templated Simplicity", metadata, "compiled crates"     | IR-2          | Needs design | -   |
+| IR-2   | "Object file" format                  | Format for "templated Simplicity" and its metadata                 | IR-1          | Proposed     | -   |
+| IR-3   | Canonical CMR                         | Simplicity expression that computes the CMR for other expressions  | IR-1          | Needs design | -   |
 | DIAG   | [Compiler diganostics](DIAG.md)       | Better error messages, continuing after initial errors, etc        | -             | -            | -   |
 | DIAG-1 | Structured error types                | One error type per phase; no `String` errors in the public API     | -             | Proposed     | -   |
 | OPT    | [Optimizations](OPT.md)               | Compiler optimizations                                             | —             | -            | -   |
-| OPT-1  | "Post-hoc optimizer"                  | Optimizer that takes an object file, improves code, outputs proofs | IR-3          | -            | -   |
-| OPT-2  | Static analyzer                       | Static analysis of Simplicity code                                 | IR-3          | -            | -   |
+| OPT-1  | "Post-hoc optimizer"                  | Optimizer that takes an object file, improves code, outputs proofs | IR-2          | -            | -   |
+| OPT-2  | Static analyzer                       | Static analysis of Simplicity code                                 | IR-2          | -            | -   |
 | TX     | [Transaction Introspection](TX.md)    | Covenants, transaction introspection, multi-tx state management    | —             | -            | -   |
 | TX-1   | Covenant Convention                   | "Covenant convention" as code convention, then as HL built-in      | —             | Needs design | —   |
-| TX-2   | Contract self-reference               | Ability to reference own code, maybe with parameters changed       | IR-2, TYPE-4  | Needs design | —   |
+| TX-2   | Contract self-reference               | Ability to reference own code, maybe with parameters changed       | IR-3, TYPE-4  | Needs design | —   |
 | SYN    | [Syntax / language features](SYN.md)  | Language syntax and features                                       | —             | -            | —   |
 | SYN-1  | Infix operators (easy)                | `==`, `!=`, bitwise operators, inequalities, etc                   | —             | Needs design | —   |
 | SYN-2  | Infix operators (integers)            | addition, subtraction, etc; needs integer promotion rules          | TYPE-3        | Needs design | —   |
