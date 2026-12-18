@@ -1,2 +1,6 @@
-use lib::module::add;
+mod module {
+    pub fn add() {}
+}
+
+use crate::module::add;
 fn main() {}

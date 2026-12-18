@@ -1,4 +1,9 @@
-use lib::duplication::A;
+mod duplication {
+    pub type A = u32;
+    pub type A = u64;
+}
+
+use crate::duplication::A;
 
 fn main() {
     let smth: u64 = 55;

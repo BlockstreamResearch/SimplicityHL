@@ -130,7 +130,7 @@ impl ModuleTree {
     /// and its identity travels wherever the alias is imported.
     ///
     /// Enums may only be declared at the top level of the program's own files
-    /// (the parser rejects declarations inside `mod` blocks, the driver rejects them in dependency files),
+    /// (the parser rejects declarations inside `mod` blocks),
     /// so the bare name is unique program-wide and identifies the enum in the ABI.
     ///
     /// ## Errors
