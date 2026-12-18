@@ -1,6 +1,11 @@
+use std::fmt::Write;
+
 use itertools::Itertools;
 
+use crate::ast::ElementsJetHinter;
+use crate::error::Location;
 use crate::test_utils::assert_errors;
+use crate::{TemplateAst, UnstableFeatures};
 
 use super::analyze;
 
@@ -88,4 +93,90 @@ fn privacy_follows_identity() {
          fn main() {}",
         &["Module `hidden` is private"],
     );
+}
+
+#[test]
+fn second_binding_is_reported() {
+    for (source, error, at) in [
+        (
+            "mod a { pub fn f() {} }\nuse crate::a::f;\nfn f() { }\nfn main() {}",
+            "Function `f` was defined multiple times",
+            "fn f() { }",
+        ),
+        (
+            "mod m {}\ntype m = u8;\nfn main() {}",
+            "Item `m` was defined multiple times",
+            "type m = u8;",
+        ),
+        (
+            "type m = u8;\nmod m {}\nfn main() {}",
+            "Item `m` was defined multiple times",
+            "mod m {}",
+        ),
+        (
+            "enum m { A }\nmod m {}\nfn main() {}",
+            "Item `m` was defined multiple times",
+            "mod m {}",
+        ),
+        (
+            "fn keep() {}\nmod m {}\nmod m { }\nfn main() {}",
+            "Module `m` was defined multiple times",
+            "mod m { }",
+        ),
+        (
+            "mod a { pub mod f {} pub fn f() {} }\nfn f() {}\nuse crate::a::f;\nfn main() {}",
+            "Item `f` was defined multiple times",
+            "use crate::a::f;",
+        ),
+        (
+            "pub mod a { pub fn f() {} }\nmod b { pub fn f() {} }\nuse crate::p::f;\nuse crate::b::f;\nuse crate::a as p;\nfn main() {}",
+            "Item `f` was defined multiple times",
+            "use crate::b::f;",
+        ),
+        (
+            "mod a { pub fn f() {} pub fn g() {} }\nuse crate::a::{f as x, g as x};\nfn main() {}",
+            "Item `x` was defined multiple times",
+            "use crate::a::{f as x, g as x};",
+        ),
+    ] {
+        let diagnostics = TemplateAst::new_with_unstable(
+            source,
+            &UnstableFeatures::all(),
+            Box::new(ElementsJetHinter::new()),
+        )
+        .expect_err(source);
+        let [diagnostic] = diagnostics.diagnostics() else {
+            panic!("expected one error: {diagnostics}");
+        };
+        let Location::Code(span) = diagnostic.location() else {
+            panic!("expected a code location");
+        };
+        assert_eq!(diagnostic.to_string(), error);
+        assert_eq!(span.to_slice(source), Some(at));
+    }
+}
+
+#[test]
+fn long_path_through_module_aliases() {
+    const N: usize = 1_000;
+    let mut source = format!("use crate::m0::{}f;\n", "next::".repeat(N));
+    // Each module needs its predecessor's `next` alias to resolve its own.
+    // Declare them in reverse order so the path has to wait at each segment.
+    for i in (1..N).rev() {
+        writeln!(
+            source,
+            "pub mod m{i} {{
+                pub use crate::m{} as target;
+                pub use crate::m{}::next::target as next;
+            }}",
+            i + 1,
+            i - 1,
+        )
+        .unwrap();
+    }
+    source.push_str("pub mod m0 { pub use crate::m1 as next; }\n");
+    writeln!(source, "pub mod m{N} {{ pub fn f() {{}} }}").unwrap();
+    source.push_str("fn main() { f(); }");
+
+    analyze(&source).unwrap();
 }
