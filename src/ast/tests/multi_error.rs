@@ -252,6 +252,27 @@ fn broken_main_does_not_stop_the_next_item() {
 }
 
 #[test]
+fn failed_bodies_share_parameters_but_isolate_locals_and_witness_access() {
+    assert_errors(
+        "fn main() { let x: u8 = 1; missing }
+         fn helper() { let x: u8 = x; let _: u8 = witness::W; }",
+        &[
+            "Variable `missing` is not defined",
+            "Variable `x` is not defined",
+            "Witness expressions are not allowed outside the `main` function",
+        ],
+    );
+    assert_errors(
+        "fn helper() { let _: u8 = param::X; missing }
+         fn main() { let _: bool = param::X; }",
+        &[
+            "Variable `missing` is not defined",
+            "Expected expression of type `u8`, found type `bool`",
+        ],
+    );
+}
+
+#[test]
 fn broken_enum_does_not_stop_the_next_item() {
     assert_errors(
         "enum E {}

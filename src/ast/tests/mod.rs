@@ -5,6 +5,7 @@ mod literals;
 mod modules;
 mod multi_error;
 mod scope_resolution;
+mod values;
 
 use crate::ast::{ElementsJetHinter, Program};
 use crate::driver::tests::build_crate;
