@@ -1,13 +1,3 @@
-# Module system
-
-Rust-2018-style modules, external crates, and content-based identity.
-
-| ID    | Name              | Owner   | Status       |
-|-------|-------------------|---------|--------------|
-| MOD-1 | Internal modules  | @KyrylR | Proposed     |
-| MOD-2 | External crates   | TBD     | Needs design |
-| MOD-3 | External crates 2 | TBD     | Needs design |
-
 ## MOD-1: Internal modules
 
 `mod x;` loads `x.simf` or `x/mod.simf`.
@@ -191,7 +181,7 @@ type t = u8;
 fn t() {}
 ```
 
-A module and a type of the same name in one module are an error, whichever comes first, 
+A module and a type of the same name in one module are an error, whichever comes first,
 and whether items or imports bind them:
 
 ```rust
