@@ -51,12 +51,13 @@ mod math {
             sum
         }
 
-        fn double_private(x: u32) -> u32 {
-            add(x, x)
-        }
-
+        // Uses a function that is defined later.
         pub fn quadruple(x: u32) -> u32 {
             double_private(double_private(x))
+        }
+
+        fn double_private(x: u32) -> u32 {
+            add(x, x)
         }
     }
 
