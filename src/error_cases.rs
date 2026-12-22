@@ -1,7 +1,8 @@
 //! Programs that must be rejected, one file per case.
 //!
 //! Each `.simf` file in [`CASES_DIR`] starts with a header naming the [`Error`]
-//! variant it must produce, and optionally the unstable features to enable:
+//! variant it must produce, and optionally the unstable features to enable. A
+//! variant of a phase enum is named with its enum, as in `VersionError::Mismatch`:
 //!
 //! ```text
 //! // error: ExpressionTypeMismatch
@@ -11,9 +12,10 @@
 //! A case may have `<name>.args` and `<name>.wit` files next to it. A missing
 //! file means no arguments or no witness values.
 //!
-//! The [`coverage!`] table lists every [`Error`] variant. Its `match` has no
-//! wildcard arm, so adding a variant does not compile until it is listed here,
-//! either with a case file or with the reason it has none.
+//! The [`coverage!`] table lists every [`Error`] variant, with a section for each
+//! phase enum. Its `match` has no wildcard arm, so adding a variant does not
+//! compile until it is listed here, either with a case file or with the reason it
+//! has none.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ use std::str::FromStr;
 
 use crate::ast::ElementsJetHinter;
 use crate::error::{DiagnosticManager, Error};
+use crate::version::VersionError;
 use crate::{
     Arguments, TemplateAst, UnresolvedValues, UnstableFeature, UnstableFeatures, WitnessValues,
 };
@@ -41,22 +44,36 @@ enum Coverage {
 use Coverage::{Elsewhere, Tested, Untestable};
 
 macro_rules! coverage {
-    ($($variant:ident => $coverage:expr,)*) => {
+    (
+        $($variant:ident => $coverage:expr,)*
+        $(
+            [Error::$phase:ident($enum:ident)]
+            $($phase_variant:ident => $phase_coverage:expr,)*
+        )*
+    ) => {
         fn variant_name(error: &Error) -> &'static str {
             match error {
                 $(Error::$variant { .. } => stringify!($variant),)*
+                $($(
+                    Error::$phase($enum::$phase_variant { .. }) => {
+                        concat!(stringify!($enum), "::", stringify!($phase_variant))
+                    }
+                )*)*
             }
         }
 
-        const COVERAGE: &[(&str, Coverage)] = &[$((stringify!($variant), $coverage),)*];
+        const COVERAGE: &[(&str, Coverage)] = &[
+            $((stringify!($variant), $coverage),)*
+            $($((
+                concat!(stringify!($enum), "::", stringify!($phase_variant)),
+                $phase_coverage,
+            ),)*)*
+        ];
     };
 }
 
 coverage! {
     UnstableFeature => Tested,
-    InvalidSimcVersionSyntax => Tested,
-    SimcVersionMismatch => Tested,
-    MalformedSimcDirective => Tested,
     ReservedSimcKeyword => Tested,
     Internal => Untestable("reports a compiler bug"),
     ArraySizeNonZero => Tested,
@@ -110,6 +127,12 @@ coverage! {
     ArgumentTypeMismatch => Tested,
     RawHashUnsupportedType => Tested,
     RawHashJetsUnavailable => Elsewhere("lib.rs: raw_hash_without_sha_jets"),
+
+    [Error::Version(VersionError)]
+    MalformedDirective => Tested,
+    InvalidRequirement => Tested,
+    PrereleaseRequirement => Tested,
+    Mismatch => Tested,
 }
 
 struct Case {

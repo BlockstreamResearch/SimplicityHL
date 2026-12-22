@@ -193,8 +193,10 @@ fn cli_version_invalid_syntax_rejected() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("Invalid version requirement in `simc` directive"),
-        "Expected 'Invalid version requirement in `simc` directive', got:\n{stderr}"
+        stderr.contains(
+            "Invalid version requirement in `simc` directive: unexpected character 'n' while parsing major version number\n"
+        ),
+        "Expected the invalid requirement with its reason, got:\n{stderr}"
     );
 }
 

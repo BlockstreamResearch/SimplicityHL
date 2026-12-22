@@ -2,7 +2,8 @@
 
 ## Breaking Changes
 
-* Remove `Clone` from `Error`, `Diagnostic` and `DiagnosticManager`. Replace `diagnostics().to_vec()` with `into_diagnostics()`. [#488](https://github.com/BlockstreamResearch/SimplicityHL/pull/488)
+* Remove `Clone` from `Error`, `Diagnostic` and `DiagnosticManager`. Replace `diagnostics().to_vec()` with `into_diagnostics()`.
+  `Error` no longer prints why a `simc` version requirement is invalid, so print the `Diagnostic` instead. [#488](https://github.com/BlockstreamResearch/SimplicityHL/pull/488)
 
 ## Changed
 

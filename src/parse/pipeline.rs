@@ -122,7 +122,7 @@ pub(super) fn directive_prescan(
         Ok(start) => Some(start),
         Err(box_error) => {
             let (err, span) = *box_error;
-            diagnostics.push(Diagnostic::new(err, span));
+            diagnostics.push(Diagnostic::new(err.into(), span));
             None
         }
     }

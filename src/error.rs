@@ -23,6 +23,7 @@ use crate::parse::MatchPattern;
 use crate::str::{AliasName, FunctionName, Identifier, JetName, ModuleName};
 use crate::types::{ResolvedType, UIntType};
 use crate::unstable::UnstableFeature;
+pub use crate::version::VersionError;
 use crate::TemplateProgramWitness;
 
 /// Area that an object spans inside a file.
@@ -767,17 +768,10 @@ fn severity_prefix(sev: Severity) -> &'static str {
 /// Records _what_ happened but not where.
 #[derive(Debug)]
 pub enum Error {
+    Version(VersionError),
     UnstableFeature {
         feature: UnstableFeature,
     },
-    InvalidSimcVersionSyntax {
-        err: String,
-    },
-    SimcVersionMismatch {
-        required: String,
-        current: String,
-    },
-    MalformedSimcDirective,
     ReservedSimcKeyword,
     Internal {
         msg: String,
@@ -935,20 +929,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Version(error) => write!(f, "{error}"),
             Error::UnstableFeature { feature } => write!(
                 f,
                 "The '{feature}' feature is not enabled.\nEnable it with: -Z {feature}"
-            ),
-            Error::InvalidSimcVersionSyntax { err } => {
-                write!(f, "Invalid version requirement in `simc` directive: {err}")
-            }
-            Error::SimcVersionMismatch { required, current } => write!(
-                f,
-                "Incompatible compiler version: file requires `{required}`, but the compiler is `{current}`. Update the compiler or the `simc` directive."
-            ),
-            Error::MalformedSimcDirective => write!(
-                f,
-                "Malformed compiler version directive: expected `simc \"<version>\";`"
             ),
             Error::ReservedSimcKeyword => write!(
                 f,
@@ -1173,6 +1157,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Error::Version(error) => error.source(),
             Error::ParseInt { source } => Some(source),
             Error::ParseCrateInt { source } => Some(source),
             Error::CannotCompile { source } => Some(source),
@@ -1185,6 +1170,12 @@ impl Error {
     /// Update the error with the affected span.
     pub fn with_span(self, span: Span) -> Diagnostic {
         Diagnostic::new(self, span)
+    }
+}
+
+impl From<VersionError> for Error {
+    fn from(error: VersionError) -> Self {
+        Self::Version(error)
     }
 }
 
