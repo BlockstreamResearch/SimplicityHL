@@ -281,7 +281,15 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A bare Diagnostic has no source text; that lives in the SourceMap.
         // Rich, span-highlighted output is produced by DiagnosticManager::render.
-        write!(f, "{}", self.error)
+        write!(f, "{}", self.error)?;
+
+        let mut source = std::error::Error::source(self.error.as_ref());
+        while let Some(error) = source {
+            write!(f, ": {error}")?;
+            source = error.source();
+        }
+
+        Ok(())
     }
 }
 
@@ -297,11 +305,8 @@ impl From<Diagnostic> for String {
     }
 }
 
-impl std::error::Error for Diagnostic {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.source()
-    }
-}
+// No `source()`: `Display` already prints it.
+impl std::error::Error for Diagnostic {}
 
 /// Implementation of traits for using inside `chumsky` parsers.
 impl<'tokens, 'src: 'tokens, I> ChumskyError<'tokens, I> for Diagnostic
@@ -643,7 +648,7 @@ fn render_code(
                 })
                 .with_color(with_color),
         )
-        .with_message(diag.error.to_string())
+        .with_message(diag)
         .with_label(
             // Consider polishing adding `with_message("")` string
             AriadneLabel::new((span.file_id, span_range)).with_color(Color::Red),
@@ -691,14 +696,14 @@ fn render_file(
         w,
         "{}: {}\n --> {}",
         severity_prefix(diag.severity),
-        diag.error,
+        diag,
         path.as_path().display()
     )?;
     write_notes_and_help(diag, w)
 }
 
 fn render_global(diag: &Diagnostic, w: &mut impl Write) -> std::io::Result<()> {
-    writeln!(w, "{}: {}", severity_prefix(diag.severity), diag.error)?;
+    writeln!(w, "{}: {diag}", severity_prefix(diag.severity))?;
     write_notes_and_help(diag, w)
 }
 
@@ -715,7 +720,7 @@ fn render_missing_source(diag: &Diagnostic, file_id: usize, w: &mut impl Write) 
         "diagnostic references unregistered file_id: {file_id}, check span construction"
     );
 
-    writeln!(w, "{}: {}", severity_prefix(diag.severity), diag.error)?;
+    writeln!(w, "{}: {diag}", severity_prefix(diag.severity))?;
     writeln!(
         w,
         " = note: (internal) source for file_id: {file_id} not registered; snippet unavailable"
@@ -1287,11 +1292,11 @@ mod tests {
 
         assert_eq!(manager.error_count(), 2);
         assert_eq!(
-            manager.diagnostics()[0].to_string(),
+            manager.diagnostics()[0].error().to_string(),
             "Integer parsing error"
         );
         assert_eq!(
-            manager.diagnostics()[1].to_string(),
+            manager.diagnostics()[1].error().to_string(),
             "Integer parsing error"
         );
     }
@@ -1487,6 +1492,27 @@ Error: Cannot parse: too large
 
         assert!(out.contains("Warning"), "{out}");
         assert!(!out.contains("Error"), "{out}");
+    }
+
+    #[test]
+    fn source_chain_is_printed() {
+        let mut fixture = Fixture::new("let x: u8 = 256;");
+        let source = "256".parse::<u8>().unwrap_err();
+        fixture.push(Diagnostic::new(Error::ParseInt { source }, span(12..15)));
+
+        assert_eq!(
+            fixture.manager.to_string(),
+            "Integer parsing error: number too large to fit in target type\n",
+        );
+        expect(
+            &fixture.render(),
+            r#"
+Error: Integer parsing error: number too large to fit in target type
+   ,-[main.simf:1:13]
+   |
+ 1 | let x: u8 = 256;
+---'"#,
+        );
     }
 
     #[test]

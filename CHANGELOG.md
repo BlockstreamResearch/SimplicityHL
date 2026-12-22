@@ -1,5 +1,9 @@
 # Unreleased
 
+## Changed
+
+* Say why an integer literal is invalid, for example `Integer parsing error: number too large to fit in target type`. [#488](https://github.com/BlockstreamResearch/SimplicityHL/pull/488)
+
 # 0.10.0 - 2026-12-01
 
 ## Breaking Changes
