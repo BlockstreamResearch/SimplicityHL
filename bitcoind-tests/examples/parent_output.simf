@@ -1,0 +1,59 @@
+// Authenticate output 0 of the parent by spending its P2TR sibling at index 1.
+// This bounded template uses version 2, one input with empty scriptSig and final
+// sequence, exactly two outputs and zero locktime. Hash the stripped transaction.
+fn le32(n: u32) -> u32 {
+    let [a, b, c, d]: [u8; 4] = <u32>::into(n);
+    <[u8; 4]>::into([d, c, b, a])
+}
+
+fn le64(n: u64) -> u64 {
+    let (a, b): (u32, u32) = <u64>::into(n);
+    <(u32, u32)>::into((le32(b), le32(a)))
+}
+
+fn count(_byte: u8, n: u16) -> u16 {
+    let (_, n): (bool, u16) = jet::increment_16(n);
+    n
+}
+
+fn script_field(ctx: Ctx8, script: List<u8, 512>) -> Ctx8 {
+    // Derive the CompactSize from the same bytes that will be hashed.
+    let length: u16 = fold::<count, 512>(script, 0);
+    let (hi, lo): (u8, u8) = <u16>::into(length);
+    let ctx: Ctx8 = match jet::lt_16(length, 253) {
+        true => jet::sha_256_ctx_8_add_1(ctx, lo),
+        false => {
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0xfd);
+            jet::sha_256_ctx_8_add_2(ctx, <(u8, u8)>::into((lo, hi)))
+        },
+    };
+    jet::sha_256_ctx_8_add_buffer_511(ctx, script)
+}
+
+fn main() {
+    let sibling: List<u8, 512> = witness::SIBLING_SCRIPT;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let script_hash: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_buffer_511(ctx, sibling));
+    assert!(jet::eq_256(script_hash, param::SCRIPT_HASH));
+
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x02000000);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x01);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, witness::FUNDING_TXID);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, le32(witness::FUNDING_VOUT));
+    // Empty scriptSig, final sequence, two outputs.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x00);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0xffffffff);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x02);
+    let ctx: Ctx8 = script_field(jet::sha_256_ctx_8_add_8(ctx, le64(param::SATS)), sibling);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, le64(jet::current_value()));
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x2251);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x20);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, witness::OUTPUT_KEY);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0);
+    let first: u256 = jet::sha_256_ctx_8_finalize(ctx);
+    let txid: u256 = jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(jet::sha_256_ctx_8_init(), first));
+    let (actual, vout): Outpoint = jet::current_prev_outpoint();
+    assert!(jet::eq_256(txid, actual));
+    assert!(jet::eq_32(vout, 1));
+    jet::bip_0340_verify((param::OWNER, jet::sig_all_hash()), witness::SIGNATURE)
+}
