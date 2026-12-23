@@ -5,12 +5,13 @@ use std::time;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::ast::ElementsJetHinter;
+use crate::error::Error;
 use crate::source::CanonPath;
 use crate::{TemplateAst, UnstableFeatures};
 
 /// Compile `src` up to and including analysis, with all unstable features enabled.
-/// Return the message of every reported error, in the order they are presented to the user.
-pub fn analysis_errors(src: &str) -> Vec<String> {
+/// Return every reported error, in the order they are presented to the user.
+pub fn analysis_errors(src: &str) -> Vec<Error> {
     match TemplateAst::new_with_unstable(
         src,
         &UnstableFeatures::all(),
@@ -18,9 +19,9 @@ pub fn analysis_errors(src: &str) -> Vec<String> {
     ) {
         Ok(_) => Vec::new(),
         Err(diagnostics) => diagnostics
-            .presentation_order()
+            .into_diagnostics()
             .into_iter()
-            .map(ToString::to_string)
+            .map(Error::from)
             .collect(),
     }
 }
@@ -28,11 +29,11 @@ pub fn analysis_errors(src: &str) -> Vec<String> {
 /// Assert that compiling `src` reports exactly the `expected` errors, in order.
 #[track_caller]
 pub fn assert_errors(src: &str, expected: &[&str]) {
-    assert_eq!(
-        analysis_errors(src),
-        expected,
-        "unexpected errors for program:\n{src}"
-    );
+    let messages: Vec<String> = analysis_errors(src)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(messages, expected, "unexpected errors for program:\n{src}");
 }
 
 pub fn canon(p: &Path) -> CanonPath {
