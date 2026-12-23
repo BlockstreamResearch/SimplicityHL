@@ -1,6 +1,6 @@
 //! Enforcement of `simc "...";` directives through the driver, which checks
-//! the entry file. Semver matching itself is covered by `crate::version`'s
-//! unit tests.
+//! the entry file and every declared module file. Semver matching itself is
+//! covered by `crate::version`'s unit tests.
 
 use crate::driver::tests::build_crate;
 
@@ -165,4 +165,22 @@ simc "=99.0.0";
 simc "={v}";
 fn main() {}"#,
     )]);
+}
+
+/// Only declared module files get a version check.
+#[test]
+fn module_file_version_directives() {
+    assert_build_fails(
+        "Incompatible compiler version",
+        &[
+            ("main.simf", "simc \"={v}\";\nmod A;\nfn main() {}"),
+            ("A.simf", "simc \">99.0.0\";\npub fn foo() {}"),
+        ],
+    );
+    assert_builds(&[
+        ("main.simf", "simc \"={v}\";\nmod a;\nmod b;\nfn main() {}"),
+        ("a.simf", "simc \"={v}\";\npub fn f() {}"),
+        ("b.simf", "pub fn g() {}"),
+        ("undeclared.simf", "simc \">99.0.0\";\npub fn unused() {}"),
+    ]);
 }

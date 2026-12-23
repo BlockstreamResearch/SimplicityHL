@@ -26,14 +26,13 @@ fn setup_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
-#[ignore = "needs `mod x;` to load module files"]
 fn cli_nested_entry_defaults_project_root_to_entry_parent() {
     let root = setup_project(
         "nested_entry_default_root",
         &[
             (
                 "src/main.simf",
-                "simc \"*\";\nuse crate::utils::helper;\nfn main() { assert!(jet::eq_32(helper(), 7)); }\n",
+                "simc \"*\";\nmod utils;\nuse crate::utils::helper;\nfn main() { assert!(jet::eq_32(helper(), 7)); }\n",
             ),
             (
                 "src/utils.simf",
@@ -61,14 +60,13 @@ fn cli_nested_entry_defaults_project_root_to_entry_parent() {
 }
 
 #[test]
-#[ignore = "needs `mod x;` to load module files"]
 fn cli_root_level_entry_keeps_entry_parent_default() {
     let root = setup_project(
         "root_level_entry_default",
         &[
             (
                 "main.simf",
-                "simc \"*\";\nuse crate::utils::helper;\nfn main() { helper(); }\n",
+                "simc \"*\";\nmod utils;\nuse crate::utils::helper;\nfn main() { helper(); }\n",
             ),
             ("utils.simf", "simc \"*\";\npub fn helper() {}\n"),
         ],
@@ -241,41 +239,58 @@ fn cli_version_incompatible_preempts_lex_errors() {
     );
 }
 
-/// An incompatible directive in a *dependency* (reached via `--dep`), not the entry
-/// file, also aborts the build and the diagnostic points at the dependency.
+/// An incompatible directive aborts the build and points to the module file.
 #[test]
-#[ignore = "needs `mod x;` to load module files"]
-fn cli_dependency_version_mismatch_rejected() {
+fn cli_module_file_version_mismatch_rejected() {
     let root = setup_project(
-        "version_dep_mismatch",
+        "version_module_mismatch",
         &[
-            (
-                "main.simf",
-                "simc \"*\";\nuse lib::module::add;\nfn main() {}\n",
-            ),
-            ("lib/module.simf", "simc \">99.0.0\";\npub fn add() {}\n"),
+            ("main.simf", "simc \"*\";\nmod module;\nfn main() {}\n"),
+            ("module.simf", "simc \">99.0.0\";\npub fn add() {}\n"),
         ],
     );
-    let dep_arg = format!("{}:lib={}", root.display(), root.join("lib").display());
 
     let output = Command::new(env!("CARGO_BIN_EXE_simc"))
         .arg(root.join("main.simf"))
-        .arg("-Z")
-        .arg("imports")
-        .arg("--dep")
-        .arg(dep_arg)
+        .args(["-Z", "imports"])
         .output()
         .expect("failed to run simc");
-
-    assert!(
-        !output.status.success(),
-        "simc must reject an incompatible directive in a dependency"
-    );
+    assert!(!output.status.success());
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("Incompatible compiler version") && stderr.contains("module.simf"),
-        "expected an incompatible-version error pointing at the dependency, got:\n{stderr}"
+        "expected an incompatible-version error pointing at the module file, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn cli_target_bitcoin_multi_file() {
+    let main = "simc \"*\";\nmod btc;\nuse crate::btc::val;\nfn main() { assert!(jet::eq_64(val(), val())); }\n";
+    let btc_file = "simc \"*\";\npub fn val() -> u64 { jet::current_value() }\n";
+    let root = setup_project(
+        "target_bitcoin_multi_file",
+        &[("main.simf", main), ("btc.simf", btc_file)],
+    );
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_simc"))
+            .arg(root.join("main.simf"))
+            .args(["-Z", "imports"])
+            .args(extra)
+            .output()
+            .expect("failed to run simc")
+    };
+    let btc = run(&["--target", "bitcoin"]);
+    assert!(
+        btc.status.success() && String::from_utf8_lossy(&btc.stdout).contains("Target:\nbitcoin")
+    );
+    let elem = run(&[]);
+    let err = String::from_utf8_lossy(&elem.stderr);
+    assert!(
+        !elem.status.success()
+            && err.contains("btc.simf")
+            && err.contains("Jet `current_value` does not exist"),
+        "{err}"
     );
 }
 

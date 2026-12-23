@@ -87,5 +87,9 @@ mod lossless_test {
         transfer_with_timeout_lossless: "transfer_with_timeout.simf",
         local_crate_main_lossless: "local_crate/main.simf",
         local_crate_math_lossless: "local_crate/math.simf",
+        module_tree_main_lossless: "module_tree/main.simf",
+        module_tree_fees_lossless: "module_tree/fees.simf",
+        module_tree_math_lossless: "module_tree/math/mod.simf",
+        module_tree_ops_lossless: "module_tree/math/ops.simf",
     }
 }

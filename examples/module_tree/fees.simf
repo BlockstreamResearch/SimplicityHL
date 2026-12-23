@@ -1,0 +1,6 @@
+use crate::math::double;
+
+pub fn total(base_price: u32, tax: u32) -> u32 {
+    let (_, res): (bool, u32) = jet::add_32(double(base_price), tax);
+    res
+}
