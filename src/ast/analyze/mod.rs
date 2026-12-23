@@ -23,12 +23,9 @@ trait AbstractSyntaxTree: Sized {
 
 #[cfg(test)]
 mod span_tests {
-    use crate::ast::{
-        ElementsJetHinter, ExpressionInner, Function, Program, SingleExpressionInner,
-    };
+    use crate::ast::{ElementsJetHinter, ExpressionInner, Program, SingleExpressionInner};
     use crate::error::DiagnosticManager;
     use crate::parse::{self, ParseFromStr};
-    use crate::types::TypeConstructible;
 
     use super::*;
 
@@ -38,10 +35,7 @@ mod span_tests {
         let parsed = parse::Function::parse_from_str(source).expect("function parses");
         let mut scope = Scope::new(Box::new(ElementsJetHinter));
 
-        Function::analyze(&parsed, &ResolvedType::unit(), &mut scope).expect("function analyzes");
-        let function = scope
-            .get_function(parsed.name())
-            .expect("function is registered in scope");
+        let function = program::analyze_custom_function(&parsed, &mut scope);
 
         assert_eq!(function.span().to_slice(source), Some(source));
         assert_eq!(

@@ -1,19 +1,26 @@
+//! Name resolution and scoping for the analysis of a program.
+//!
+//! `Collected` gives each module and definition an ID and binds the names that items declare.
+//! `imports::resolve` then binds the names that `use` declarations import.
+//! Analysis runs last and looks up names in the module that contains the item.
+
+mod imports;
 mod locals;
 mod modules;
 mod program_inputs;
 
 use std::convert::Infallible;
-use std::sync::Arc;
 
-use crate::ast::scope::modules::ModuleTree;
 use crate::debug::TrackedCallName;
 use crate::error::{Diagnostic, DiagnosticManager, Error, Span};
-use crate::parse::{self, UseDecl, Visibility};
-use crate::str::{AliasName, FunctionName, Identifier, ModuleName};
-use crate::types::{AliasedType, EnumVariantInfo, ResolvedType};
+use crate::parse;
+use crate::str::{AliasName, FunctionName, Identifier};
+use crate::types::{AliasedType, ResolvedType};
 use crate::TemplateProgramWitness;
 
 use self::locals::Locals;
+use self::modules::{Collected, ModuleTree};
+pub(super) use self::modules::{FunctionId, ModuleId, ModuleItem, ProgramItems, TypeId};
 use self::program_inputs::ProgramInputs;
 use super::recovery::{mentions_never, Failure};
 use super::{CustomFunction, ElementsJetHinter, Expression, JetHinter, Program};
@@ -27,6 +34,7 @@ use super::{CustomFunction, ElementsJetHinter, Expression, JetHinter, Program};
 /// 4. Resolving calls to custom functions
 pub(super) struct Scope {
     modules: ModuleTree,
+    current_module: ModuleId,
     locals: Locals,
     inputs: ProgramInputs,
 
@@ -51,8 +59,28 @@ impl Default for Scope {
 
 impl Scope {
     pub(super) fn new(jet_hinter: Box<dyn JetHinter>) -> Self {
+        Self::with_modules(ModuleTree::default(), jet_hinter)
+    }
+
+    /// Collect the modules and definitions of `program` and resolve its imports.
+    /// Fails with every name bound twice and every import that cannot be resolved.
+    pub(super) fn for_program<'a>(
+        program: &'a parse::Program,
+        jet_hinter: Box<dyn JetHinter>,
+    ) -> Result<(Self, ProgramItems<'a>), Vec<Diagnostic>> {
+        let collected = Collected::new(program);
+        let (modules, errors) = imports::resolve(collected.tree, collected.uses);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        Ok((Self::with_modules(modules, jet_hinter), collected.items))
+    }
+
+    fn with_modules(modules: ModuleTree, jet_hinter: Box<dyn JetHinter>) -> Self {
         Self {
-            modules: ModuleTree::default(),
+            modules,
+            current_module: ModuleId::ROOT,
             locals: Locals::default(),
             inputs: ProgramInputs::default(),
             is_main: false,
@@ -225,71 +253,45 @@ impl Scope {
         )
     }
 
-    /// Analyze within a named module and restore the enclosing module afterwards.
+    /// Analyze within `module` and restore the enclosing module on exit.
     pub(super) fn in_module<T>(
         &mut self,
-        name: ModuleName,
-        visibility: Visibility,
+        module: ModuleId,
         analyze: impl FnOnce(&mut Self) -> T,
-    ) -> Result<T, Error> {
-        let outer_depth = self.modules.path().len();
-        self.modules.enter(name.clone(), visibility)?;
-        let result = analyze(self);
-        debug_assert_eq!(
-            self.modules.path().len(),
-            outer_depth + 1,
-            "Unbalanced nested module scopes"
-        );
-        debug_assert_eq!(
-            self.modules.path().last(),
-            Some(&name),
-            "Current module changed during analysis"
-        );
-        self.modules.exit();
-        debug_assert_eq!(
-            self.modules.path().len(),
-            outer_depth,
-            "Module scope was not restored"
-        );
-        Ok(result)
+    ) -> T {
+        let outer = std::mem::replace(&mut self.current_module, module);
+        let guard = ModuleGuard {
+            scope: self,
+            outer,
+            expected: module,
+        };
+        analyze(guard.scope)
     }
 
-    pub(super) fn module_path(&self) -> &[ModuleName] {
-        self.modules.path()
+    pub(super) fn define_function(&mut self, id: FunctionId, function: CustomFunction) {
+        self.modules.define_function(id, function);
     }
 
-    pub(super) fn resolve_use(&mut self, use_decl: &UseDecl) -> Result<(), Error> {
-        self.modules.resolve_use(use_decl)
+    pub(super) fn define_type(&mut self, id: TypeId, ty: ResolvedType) {
+        self.modules.define_type(id, ty);
     }
 
     pub(super) fn get_alias(&self, name: &AliasName) -> Result<ResolvedType, Error> {
-        self.modules.get_alias(name)
+        self.modules
+            .lookup_type(self.current_module, name.as_str())
+            .cloned()
+            .ok_or_else(|| Error::UndefinedAlias { name: name.clone() })
     }
 
     pub(super) fn resolve(&self, ty: &AliasedType) -> Result<ResolvedType, Error> {
-        self.modules.resolve(ty)
-    }
-
-    pub(super) fn insert_enum(
-        &mut self,
-        name: AliasName,
-        visibility: Visibility,
-        variants: Arc<[EnumVariantInfo]>,
-    ) -> Result<(), Error> {
-        self.modules.insert_enum(name, visibility, variants)
-    }
-
-    pub(super) fn insert_function(
-        &mut self,
-        name: FunctionName,
-        visibility: Visibility,
-        function: CustomFunction,
-    ) -> Result<(), Error> {
-        self.modules.insert_function(name, visibility, function)
+        ty.resolve(|name| self.get_alias(name))
     }
 
     pub(super) fn get_function(&self, name: &FunctionName) -> Result<CustomFunction, Error> {
-        self.modules.get_function(name)
+        self.modules
+            .lookup_function(self.current_module, name.as_str())
+            .cloned()
+            .ok_or_else(|| Error::FunctionUndefined { name: name.clone() })
     }
 
     /// Insert a variable into the current block.
@@ -308,7 +310,7 @@ impl Scope {
 
     /// Resolve a type, reporting every undefined alias and replacing it with `!`.
     ///
-    /// This is the only place where analysis creates `!`, so every `!` has a reported error.
+    /// Analysis creates `!` only here and for a broken enum, so every `!` has a reported error.
     pub(super) fn resolve_or_never(
         &mut self,
         ty: &AliasedType,
@@ -317,7 +319,7 @@ impl Scope {
         let mut errors = Vec::new();
         let resolved = ty
             .resolve(|name| {
-                Ok::<_, Infallible>(self.modules.get_alias(name).unwrap_or_else(|error| {
+                Ok::<_, Infallible>(self.get_alias(name).unwrap_or_else(|error| {
                     errors.push(error);
                     ResolvedType::never()
                 }))
@@ -330,22 +332,6 @@ impl Scope {
         }
 
         resolved
-    }
-
-    /// Insert a type alias into the current module scope.
-    ///
-    /// ## Errors
-    ///
-    /// * [`Error::RedefinedAlias`]: The alias name is already defined in the current scope.
-    pub(super) fn insert_alias(&mut self, alias: parse::TypeAlias) -> Result<(), Error> {
-        self.modules.check_alias_free(alias.name())?;
-
-        let resolved = self.resolve_or_never(alias.ty(), &alias);
-
-        self.modules
-            .insert_alias(alias.name().clone(), resolved, alias.visibility().clone());
-
-        Ok(())
     }
 
     pub(super) fn insert_parameter(
@@ -395,13 +381,40 @@ impl Scope {
     }
 }
 
+/// Restores [`Scope::current_module`] on exit, including during an unwind.
+struct ModuleGuard<'a> {
+    scope: &'a mut Scope,
+    outer: ModuleId,
+    expected: ModuleId,
+}
+
+impl Drop for ModuleGuard<'_> {
+    fn drop(&mut self) {
+        let inner = std::mem::replace(&mut self.scope.current_module, self.outer);
+        if !std::thread::panicking() {
+            debug_assert_eq!(
+                inner, self.expected,
+                "Current module changed during analysis"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod scope_balance_tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use crate::parse::ParseFromStr;
+
     use super::*;
 
     #[test]
     fn scopes_are_restored_after_failed_analysis() {
-        let mut scope = Scope::new(Box::new(ElementsJetHinter));
+        let program = parse::Program::parse_from_str("mod m {} fn main() {}").unwrap();
+        let (mut scope, items) = Scope::for_program(&program, Box::new(ElementsJetHinter)).unwrap();
+        let ModuleItem::Module(child) = items.of(ModuleId::ROOT)[0] else {
+            panic!("expected child module");
+        };
 
         scope.locals.enter_block();
         let result: Result<(), ()> = scope.in_block(|_| Err(()));
@@ -414,14 +427,14 @@ mod scope_balance_tests {
         assert!(!scope.is_main);
         assert!(scope.is_outside_function());
 
-        let result: Result<(), ()> = scope
-            .in_module(
-                ModuleName::from_str_unchecked("module"),
-                Visibility::Private,
-                |_| Err(()),
-            )
-            .expect("module entry succeeds");
+        let result: Result<(), ()> = scope.in_module(child, |_| Err(()));
         assert!(result.is_err());
-        assert!(scope.module_path().is_empty());
+        assert_eq!(scope.current_module, ModuleId::ROOT);
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            scope.in_module(child, |_| panic!("unwind"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(scope.current_module, ModuleId::ROOT);
     }
 }
