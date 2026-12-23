@@ -215,3 +215,115 @@ fn descendant_private_visibility_and_reexport_rules() {
         ],
     );
 }
+
+#[test]
+fn import_cycles_and_downstream_suppression() {
+    for &(source, expected) in &[
+        (
+            "mod a { pub use crate::b::m; } mod b { pub use crate::a::m; } use crate::a::m::f;",
+            &["Imports depend on each other in a cycle: `crate::b::m` -> `crate::a::m` -> `crate::b::m`"][..],
+        ),
+        (
+            "mod a { pub use crate::b::f; } mod b { pub use crate::c::f; } mod c { pub use crate::a::f; }",
+            &["Imports depend on each other in a cycle: `crate::b::f` -> `crate::c::f` -> `crate::a::f` -> `crate::b::f`"],
+        ),
+        (
+            "use crate::a; use crate::b as a; use crate::a as b; use crate::typo; use crate::missing::h;",
+            &[
+                "Imports depend on each other in a cycle: `crate::a` -> `crate::b` -> `crate::a`",
+                "Item `typo` could not be found",
+                "Module `missing` not found",
+            ],
+        ),
+        (
+            "use crate::x::f; use crate::f as x; mod m { use crate::m::nope::g; }",
+            &[
+                "Imports depend on each other in a cycle: `crate::x` -> `crate::f` -> `crate::x`",
+                "Module `nope` not found",
+            ],
+        ),
+        (
+            "mod m { fn s() {} } use crate::m::s; use crate::nowhere::a as x;
+             mod n { pub use crate::s as t; pub use crate::x::f; }",
+            &["Item `s` is private", "Module `nowhere` not found"],
+        ),
+        // Parked single-namespace hazards, cross-namespace privacy isolation, and list order.
+        (
+            "mod a { pub fn x() {} } mod b { pub use crate::a::x; } use crate::b::x::f;",
+            &["Module `x` not found"],
+        ),
+        (
+            "mod a { pub fn q() {} pub use crate::b::p::foo as q; } mod b { pub use crate::a::q as p; }",
+            &["Imports depend on each other in a cycle: `crate::b::p` -> `crate::a::q` -> `crate::b::p`"],
+        ),
+        (
+            "mod a { pub fn f() {} pub use crate::b::f; } mod b { pub use crate::a::f; }",
+            &["Item `f` was defined multiple times"],
+        ),
+        (
+            "mod m { fn x() {} } use crate::m::{missing, x};
+             use crate::x::f as y; use crate::y::g as x;",
+            &[
+                "Item `missing` could not be found",
+                "Item `x` is private",
+                "Imports depend on each other in a cycle: `crate::x` -> `crate::y` -> `crate::x`",
+            ],
+        ),
+        (
+            "mod m { fn s() {} } use crate::m::s; use crate::s as x;
+             use crate::x::f as y; use crate::y::g as x;",
+            &[
+                "Item `s` is private",
+                "Imports depend on each other in a cycle: `crate::x` -> `crate::y` -> `crate::x`",
+            ],
+        ),
+        // A denied function does not explain a cycle among the modules that a path needs.
+        (
+            "mod p { fn f() {} } use crate::p::f as x; use crate::x as y; use crate::y as x;
+             use crate::x::z;",
+            &[
+                "Item `f` is private",
+                "Imports depend on each other in a cycle: `crate::x` -> `crate::y` -> `crate::x`",
+            ],
+        ),
+        (
+            "mod p { fn f() {} } use crate::p::f as x; use crate::x as y; use crate::y as x;",
+            &["Item `f` is private"],
+        ),
+        // An invalid alias never binds `main`, so it neither joins nor hides a cycle.
+        (
+            "use crate::x::f as main; use crate::main as x;",
+            &["Item `main` could not be found"],
+        ),
+        (
+            "fn f() {} use crate::f as main; use crate::main::x; use crate::x::main;",
+            &[
+                "Main function cannot be alias",
+                "Imports depend on each other in a cycle: `crate::main` -> `crate::x` -> `crate::main`",
+            ],
+        ),
+        // A printed cycle follows only edges visibility allows.
+        (
+            "use crate::a::x; mod a { pub use crate::a::c::x; use crate::x; mod c { pub use crate::a::x; } }",
+            &["Imports depend on each other in a cycle: `crate::a::x` -> `crate::a::c::x` -> `crate::a::x`"],
+        ),
+    ] {
+        assert_errors(&format!("{source} fn main() {{}}"), expected);
+    }
+    analyze("mod a { pub fn f() {} pub use crate::b::g; } mod b { pub fn g() {} pub use crate::a::f; } fn main() {}").unwrap();
+
+    let n = 1_000;
+    let mut cycle = String::new();
+    for i in 0..n {
+        writeln!(cycle, "mod m{i} {{ pub use crate::m{}::f; }}", (i + 1) % n).unwrap();
+    }
+    cycle.push_str("fn main() {}");
+    let errors = crate::test_utils::analysis_errors(&cycle);
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].starts_with("Imports depend on each other in a cycle: `crate::m1::f` -> ")
+            && errors[0].ends_with(" -> `crate::m0::f` -> `crate::m1::f`"),
+        "unexpected error: {}",
+        errors[0],
+    );
+}

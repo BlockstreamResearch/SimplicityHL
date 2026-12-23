@@ -11,6 +11,7 @@ use crate::parse::{self, PathRoot, UseItems, Visibility};
 use crate::str::{ModuleName, SymbolName};
 
 use super::modules::{Binding, BindingOrigin, Def, ModuleId, ModuleTree, Namespace, Slot};
+use super::unresolved;
 
 /// The progress of one `use` declaration.
 pub(super) struct UseEntry<'a> {
@@ -91,6 +92,18 @@ impl<'a> UseEntry<'a> {
         }
     }
 
+    pub(super) fn is_bound(&self) -> bool {
+        let mut items = self.items.iter();
+        matches!(self.path, PathState::Resolved(_))
+            && items.all(|item| matches!(item.status, ItemStatus::Bound))
+    }
+
+    /// The items that bind a name if they resolve, with their index in the `use` list.
+    pub(super) fn named_items(&self) -> impl Iterator<Item = (usize, &ImportItem<'a>)> {
+        let items = self.items.iter().enumerate();
+        items.filter(|(_, item)| !matches!(item.status, ItemStatus::AliasesMain))
+    }
+
     /// The name that path segment `segment` looks up in `module`.
     pub(super) fn segment_slot(&self, module: ModuleId, segment: usize) -> Slot<'a> {
         Slot {
@@ -130,38 +143,12 @@ pub(super) fn resolve(
     resolver.run();
     let ImportResolver { tree, uses, .. } = resolver;
 
+    let report = unresolved::explain(&tree, &uses);
     let mut errors = tree.duplicate_errors();
-    errors.extend(import_errors(&uses));
-    (tree, errors)
-}
-
-/// The errors of all unresolved imports in source order.
-fn import_errors(uses: &[UseEntry<'_>]) -> Vec<Diagnostic> {
-    let mut errors = Vec::new();
-    for entry in uses {
-        let mut report = |error: Error| errors.push(error.with_span(*entry.decl.span()));
-        match &entry.path {
-            PathState::Walking { segment, .. } => {
-                let name = ModuleName::from_ident(&entry.decl.path().segments()[*segment]);
-                report(Error::ModuleNotFound { name });
-            }
-            PathState::Private(name) => report(Error::ModuleIsPrivate { name: name.clone() }),
-            PathState::Invalid(error) => report(error.clone()),
-            PathState::Resolved(_) => {
-                for item in &entry.items {
-                    match &item.status {
-                        ItemStatus::Pending => report(Error::UnresolvedItem {
-                            name: item.source.to_string(),
-                        }),
-                        ItemStatus::Denied(error) => report(error.clone()),
-                        ItemStatus::Bound => {}
-                        ItemStatus::AliasesMain => report(Error::MainCannotBeAlias),
-                    }
-                }
-            }
-        }
+    for (decl, error) in report.errors {
+        errors.push(error.with_span(*decl.span()));
     }
-    errors
+    (tree, errors)
 }
 
 /// A step that waits for a name to be bound.
@@ -447,14 +434,17 @@ mod tests {
         );
 
         let variants: Vec<_> = errors.iter().map(Diagnostic::error).collect();
-        assert_eq!(variants.len(), 6, "unexpected errors: {errors:?}");
-        assert!(matches!(variants[0], Error::UnresolvedItem { name } if name == "cyc"));
-        assert!(matches!(variants[1], Error::UnresolvedItem { name } if name == "cyc"));
-        assert!(matches!(variants[2], Error::MainCannotBeAlias));
-        assert!(matches!(variants[3], Error::PrivateItem { name } if name == "hidden"));
-        assert!(matches!(variants[4], Error::UnresolvedItem { name } if name == "missing"));
+        assert_eq!(variants.len(), 5, "unexpected errors: {errors:?}");
+        assert!(matches!(
+            variants[0],
+            Error::ImportCycle { names }
+                if names == &["crate::b::cyc", "crate::a::cyc", "crate::b::cyc"]
+        ));
+        assert!(matches!(variants[1], Error::MainCannotBeAlias));
+        assert!(matches!(variants[2], Error::PrivateItem { name } if name == "hidden"));
+        assert!(matches!(variants[3], Error::UnresolvedItem { name } if name == "missing"));
         assert!(
-            matches!(variants[5], Error::ModuleNotFound { name } if name.as_str() == "no_such_mod")
+            matches!(variants[4], Error::ModuleNotFound { name } if name.as_str() == "no_such_mod")
         );
     }
 

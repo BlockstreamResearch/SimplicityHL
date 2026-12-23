@@ -912,6 +912,11 @@ pub enum Error {
     ModuleIsPrivate {
         name: ModuleName,
     },
+    ImportCycle {
+        /// The names along the cycle, as `crate::a::f`.
+        /// Each can only be bound by an import of the next one, and the last repeats the first.
+        names: Vec<String>,
+    },
     ArgumentMissing {
         name: TemplateProgramWitness,
     },
@@ -1152,6 +1157,11 @@ impl fmt::Display for Error {
             Error::ModuleIsPrivate { name } => write!(
                 f,
                 "Module `{name}` is private",
+            ),
+            Error::ImportCycle { names } => write!(
+                f,
+                "Imports depend on each other in a cycle: {}",
+                names.iter().map(|name| format!("`{name}`")).join(" -> "),
             ),
             Error::ArgumentMissing { name } => write!(
                 f,

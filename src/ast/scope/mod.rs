@@ -2,14 +2,18 @@
 //!
 //! `Collected` gives each module and definition an ID and binds the names that items declare.
 //! `imports::resolve` then binds the names that `use` declarations import.
+//! `unresolved::explain` reports the imports that stay unbound, and the cycles among them.
 //! `ProgramAnalysis` visits each declaration, and `Definitions` stores the results by ID.
 //! `Scope` looks up the names that one declaration uses, and `Locals` holds its variables.
 
+mod components;
 mod definitions;
 mod imports;
 mod locals;
 mod modules;
 mod program_inputs;
+mod unresolved;
+mod wait_graph;
 
 use std::convert::Infallible;
 

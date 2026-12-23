@@ -108,6 +108,7 @@ coverage! {
     ModuleNotFound => Tested,
     NotAModule => Tested,
     ModuleIsPrivate => Tested,
+    ImportCycle => Tested,
     ArgumentMissing => Tested,
     ArgumentTypeMismatch => Tested,
     RawHashUnsupportedType => Tested,

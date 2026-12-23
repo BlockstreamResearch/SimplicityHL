@@ -4,7 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::driver::MAIN_STR;
+use crate::driver::{CRATE_STR, MAIN_STR};
 use crate::error::{Diagnostic, Error, Span};
 use crate::parse::{self, Visibility};
 use crate::str::{AliasName, FunctionName, ModuleName};
@@ -29,6 +29,13 @@ pub(super) enum Namespace {
 
 impl Namespace {
     pub(super) const ALL: [Self; 2] = [Self::Type, Self::Function];
+
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Type => Self::Function,
+            Self::Function => Self::Type,
+        }
+    }
 }
 
 /// What a module-level name resolves to.
@@ -146,6 +153,7 @@ struct Names {
 }
 
 struct ModuleScope {
+    parent: Option<(ModuleId, ModuleName)>,
     /// IDs follow DFS pre-order, so `id..subtree_end` is this module and every module inside it.
     subtree_end: usize,
     types: Names,
@@ -153,8 +161,9 @@ struct ModuleScope {
 }
 
 impl ModuleScope {
-    fn new(id: ModuleId) -> Self {
+    fn new(id: ModuleId, parent: Option<(ModuleId, ModuleName)>) -> Self {
         Self {
+            parent,
             subtree_end: id.0 + 1,
             types: Names::default(),
             functions: Names::default(),
@@ -184,12 +193,24 @@ pub(super) struct ModuleTree {
 impl Default for ModuleTree {
     fn default() -> Self {
         Self {
-            modules: vec![ModuleScope::new(ModuleId::ROOT)],
+            modules: vec![ModuleScope::new(ModuleId::ROOT, None)],
         }
     }
 }
 
 impl ModuleTree {
+    /// Format `name` in `module` as a crate-rooted path, such as `crate::a::f`.
+    pub(super) fn qualified(&self, mut module: ModuleId, name: &str) -> String {
+        let mut segments = vec![name];
+        while let Some((parent, module_name)) = self.modules[module.0].parent.as_ref() {
+            segments.push(module_name.as_str());
+            module = *parent;
+        }
+        segments.push(CRATE_STR);
+        segments.reverse();
+        segments.join("::")
+    }
+
     /// Whether `module` is `ancestor` itself or nested inside it.
     pub(super) fn is_descendant(&self, module: ModuleId, ancestor: ModuleId) -> bool {
         let end = self.modules[ancestor.0].subtree_end;
@@ -335,7 +356,7 @@ impl<'a> Collected<'a> {
                     ModuleItem::Function(pending, function)
                 }
                 parse::Item::Module(child) => {
-                    let id = self.alloc_module();
+                    let id = self.alloc_module(module, child.name().shallow_clone());
                     self.declare(
                         module,
                         child.name().as_inner(),
@@ -357,9 +378,11 @@ impl<'a> Collected<'a> {
         self.tree.modules[module.0].subtree_end = self.tree.modules.len();
     }
 
-    fn alloc_module(&mut self) -> ModuleId {
+    fn alloc_module(&mut self, parent: ModuleId, name: ModuleName) -> ModuleId {
         let id = ModuleId(self.tree.modules.len());
-        self.tree.modules.push(ModuleScope::new(id));
+        self.tree
+            .modules
+            .push(ModuleScope::new(id, Some((parent, name))));
         id
     }
 
