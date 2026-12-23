@@ -1,4 +1,5 @@
 mod compile;
+mod error;
 mod output;
 
 use std::path::PathBuf;
