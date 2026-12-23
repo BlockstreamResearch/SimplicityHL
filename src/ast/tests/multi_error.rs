@@ -1,4 +1,4 @@
-use crate::test_utils::assert_errors;
+use crate::test_utils::{analysis_errors, assert_errors};
 
 #[test]
 fn tuple_elements() {
@@ -685,5 +685,73 @@ fn failed_imports_and_duplicates_recover_without_cascading() {
         ),
     ] {
         assert_errors(source, expected);
+    }
+}
+
+#[test]
+fn privacy_denied_imports_recover_locally_without_leaking() {
+    for &(source, expected) in &[
+        (
+            "mod m {
+                 type Secret = u16; fn secret() -> u16 { 1 }
+                 mod inner { pub type Word = u8; }
+                 pub mod child { pub use crate::m::Secret; fn c() { let s: Secret = 1; let _: bool = s; } }
+             }
+             use crate::m::{Secret, secret}; use crate::m::inner::Word;
+             fn main() { let s: Secret = secret(); let w: Word = 2; let _: bool = s; let _: bool = w; }",
+            &[
+                "Item `Secret` is private and cannot be re-exported with `pub use`",
+                "Expected expression of type `bool`, found type `u16`",
+                "Item `Secret` is private",
+                "Item `secret` is private",
+                "Module `inner` is private",
+                "Expected expression of type `bool`, found type `u16`",
+                "Expected expression of type `bool`, found type `u8`",
+            ][..],
+        ),
+        (
+            "mod m { type Secret = u16; mod inner { pub fn f() {} } }
+             mod n { pub use crate::m::Secret; use crate::m::inner as i; fn c() { let s: Secret = 1; let _: bool = s; } }
+             mod o { pub use crate::n::Secret; use crate::n::i::f; }
+             use crate::o::Secret; fn main() { let s: Secret = 1; let _: bool = s; }",
+            &[
+                "Item `Secret` is private",
+                "Item `inner` is private",
+                "Expected expression of type `bool`, found type `u16`",
+                "Module `i` not found",
+            ],
+        ),
+        (
+            "mod a { fn x() {} pub type x = u8; } use crate::a::x; fn main() { x(); }",
+            &["Function `x` was called but not defined"],
+        ),
+    ] {
+        assert_errors(source, expected);
+    }
+
+    // Order-independent isolation between denied imports, and denied type vs denied module.
+    for &(a, b, main, expected) in &[
+        (
+            "mod m { type S = u16; } mod outer { mod n { pub use crate::m::S; } }",
+            "use crate::outer::n::S;",
+            "fn main() { let s: S = 1; let _: bool = s; }",
+            &["Item `S` is private", "Module `n` is private"][..],
+        ),
+        (
+            "mod a { mod x {} } mod b { type x = u16; } use crate::a::x;",
+            "use crate::b::x;",
+            "fn main() { let v: x = 1; let _: bool = v; }",
+            &[
+                "Expected expression of type `bool`, found type `u16`",
+                "Item `x` is private",
+                "Item `x` is private",
+            ],
+        ),
+    ] {
+        for source in [format!("{a}\n{b}\n{main}"), format!("{b}\n{a}\n{main}")] {
+            let mut errors = analysis_errors(&source);
+            errors.sort();
+            assert_eq!(errors, expected, "{source}");
+        }
     }
 }

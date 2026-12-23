@@ -22,6 +22,8 @@ pub(super) struct Report<'a> {
     pub(super) errors: Vec<(&'a parse::UseDecl, Error)>,
     /// The names that one of `errors` left unbound, directly or through other imports.
     pub(super) failed: Vec<Slot<'a>>,
+    /// The types and functions that only privacy kept from being imported under a name.
+    pub(super) denied: Vec<(Slot<'a>, Def)>,
 }
 
 pub(super) fn explain<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> Report<'a> {
@@ -93,6 +95,7 @@ pub(super) fn explain<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> Report<'a
             .filter(|&node| is_failed[node])
             .filter_map(|node| graph.slot_at(node))
             .collect(),
+        denied: build.denied,
     }
 }
 
@@ -141,6 +144,8 @@ struct GraphBuild<'a> {
     graph: WaitGraph<'a>,
     /// The nodes of the names that a direct error left unbound.
     failed: Vec<usize>,
+    /// See [`Report::denied`].
+    denied: Vec<(Slot<'a>, Def)>,
 }
 
 fn build_graph<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> GraphBuild<'a> {
@@ -177,6 +182,16 @@ fn build_graph<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> GraphBuild<'a> {
                     Outcome::Bound => {}
                     Outcome::Failed => {
                         build.failed.push(build.graph.slot(local, visibility));
+                        // Only privacy fails an import whose target binds the name.
+                        let source = target.map(|target| item.source_slot(target, namespace));
+                        let binding = source.and_then(|source| tree.binding(source));
+                        match binding.map(|binding| binding.def) {
+                            Some(def @ (Def::Type(_) | Def::Function(_))) => {
+                                build.denied.push((local, def));
+                            }
+                            // No body uses a module, and it could take the name of a denied type.
+                            Some(Def::Module(_)) | None => {}
+                        }
                     }
                     Outcome::Waiting { source, needed } => {
                         // Once the other namespace is bound, a `pub use` skips a private binding.

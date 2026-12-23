@@ -151,6 +151,9 @@ pub(super) fn resolve(
     for slot in report.failed {
         tree.mark_failed(slot);
     }
+    for (slot, def) in report.denied {
+        tree.bind_recovered(slot, def);
+    }
     (tree, errors)
 }
 

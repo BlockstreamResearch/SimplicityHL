@@ -297,6 +297,18 @@ impl ModuleTree {
         names.failed.insert(Arc::clone(slot.name));
     }
 
+    /// Bind a definition that privacy denied, so that its local uses are still checked.
+    /// A name that is already bound stays as it is.
+    pub(super) fn bind_recovered(&mut self, slot: Slot<'_>, def: Def) {
+        let names = self.modules[slot.module.0].names_mut(slot.namespace);
+        let binding = Binding {
+            def,
+            visibility: Visibility::Private,
+            origin: BindingOrigin::Item(Span::DUMMY),
+        };
+        names.bound.entry(Arc::clone(slot.name)).or_insert(binding);
+    }
+
     pub(super) fn function_id(&self, module: ModuleId, name: &str) -> Result<FunctionId, Unbound> {
         let names = &self.modules[module.0].functions;
         match names.bound.get(name).map(|binding| binding.def) {
