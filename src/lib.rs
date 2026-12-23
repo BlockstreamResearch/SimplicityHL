@@ -16,6 +16,7 @@ pub mod num;
 pub mod parse;
 pub mod pattern;
 pub mod source;
+mod target;
 mod template_program;
 pub mod unstable;
 
@@ -47,6 +48,7 @@ use crate::driver::{CrateLoader, SourceMap, MAIN_MODULE};
 use crate::error::DiagnosticManager;
 use crate::parse::ParseFromStrWithErrors;
 use crate::source::CanonSourceFile;
+pub use crate::target::Target;
 pub use crate::template_program::{TemplateProgram, TemplateProgramWitness};
 pub use crate::types::ResolvedType;
 pub use crate::unstable::{UnstableFeature, UnstableFeatures};

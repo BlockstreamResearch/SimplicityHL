@@ -313,3 +313,24 @@ fn cli_diagnostics_respect_no_color_env() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[test]
+fn cli_output_names_the_target() {
+    let root = setup_project(
+        "target_name",
+        &[("main.simf", "simc \"*\";\nfn main() {}\n")],
+    );
+
+    for target in ["elements", "bitcoin", "core"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+            .arg(root.join("main.simf"))
+            .args(["--target", target])
+            .output()
+            .expect("failed to run simc");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("\nTarget:\n{target}\n")),
+            "{stdout}"
+        );
+    }
+}
