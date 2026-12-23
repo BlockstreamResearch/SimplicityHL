@@ -228,7 +228,6 @@ fn test_alias_cannot_reuse_local_definition_name() {
 }
 
 #[test]
-#[ignore = "Pending better error handler:private item errors currently mask duplicate imports"]
 fn test_private_alias_error_does_not_mask_duplicate_function_import() {
     // Scenario: Loading a private item fails, but we must STILL catch if a
     // secondary import tries to bind to the same name.

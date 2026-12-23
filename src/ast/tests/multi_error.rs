@@ -252,6 +252,19 @@ fn broken_main_does_not_stop_the_next_item() {
 }
 
 #[test]
+fn broken_enum_does_not_stop_the_next_item() {
+    assert_errors(
+        "enum E {}
+            fn g() -> u32 { y }
+            fn main() {}",
+        &[
+            "Grammar error: enum 'E' must have at least one variant",
+            "Variable `y` is not defined",
+        ],
+    );
+}
+
+#[test]
 fn missing_main_is_reported_with_other_errors() {
     assert_errors(
         "fn f() -> u32 { x }",
