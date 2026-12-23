@@ -1,0 +1,29 @@
+simc "=0.10.0";
+
+// Experimental vout[0] guard. The caller commits to a verified vault script
+// hash and its term before funding this leaf. Token accounting belongs to Radar.
+fn main() {
+    let days: u64 = param::DAYS;
+    assert!(jet::le_64(1, days));
+    assert!(jet::le_64(days, 100));
+    assert!(jet::eq_32(jet::current_index(), 0));
+
+    let actual_script: u256 = unwrap(jet::output_script_hash(0));
+    assert!(jet::eq_256(actual_script, param::VAULT_SCRIPT_HASH));
+    // Exact scriptPubKey for the canonical AXBT Alpha open marker at vout[3].
+    let marker: u256 = unwrap(jet::output_script_hash(3));
+    assert!(jet::eq_256(marker, 0x8960fc1a311a82a70e19d1c242881d46d561cddfa985e3ae5e496f25e7314e8d));
+    assert!(jet::eq_64(unwrap(jet::output_value(3)), 0));
+    let collateral: u64 = unwrap(jet::output_value(0));
+    assert!(jet::le_64(50000, collateral));
+    assert!(jet::le_64(collateral, 1000000000));
+
+    let (hi, numerator): (u64, u64) = <u128>::into(jet::multiply_64(collateral, 990));
+    assert!(jet::eq_64(hi, 0));
+    let (tier_hi, adjustment): (u64, u64) = <u128>::into(jet::multiply_64(days, 4));
+    assert!(jet::eq_64(tier_hi, 0));
+    let (_, denominator): (bool, u64) = jet::add_64(1085, adjustment);
+    // The checked domain bounds the denominator at 1485.
+    let debt: u64 = jet::divide_64(numerator, denominator);
+    assert!(jet::eq_64(debt, witness::DEBT_ATOMS));
+}
