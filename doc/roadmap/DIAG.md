@@ -58,8 +58,7 @@ dependencies: an enum for its phase must follow the rules below.
 A few errors stay `String`, because no caller needs to tell them apart:
 
 - `Internal { msg }` for broken invariants and compile failures.
-- The debug tracker in `src/tracker.rs`, the `--target` parsing in `src/main.rs`, and the error coverage check in
-  `src/error_cases.rs`.
+- The debug tracker in `src/tracker.rs`, and the error coverage check in `src/error_cases.rs`.
 
 The new types follow apoelstra's guidelines from #324:
 

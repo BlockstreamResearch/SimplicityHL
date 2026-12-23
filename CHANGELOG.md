@@ -1,5 +1,14 @@
 # Unreleased
 
+## Added
+
+* Add `Target`, the chains that `simc --target` accepts, for tools that compile or check programs. `Target::jet_hinter` returns the jets of the chain. [#487](https://github.com/BlockstreamResearch/SimplicityHL/pull/487)
+
+## Changed
+
+* Name the witness or arguments file that `simc` can't read or parse,
+  for example `Error: Failed to read 'p2pk.wit': No such file or directory (os error 2)`. [#487](https://github.com/BlockstreamResearch/SimplicityHL/pull/487)
+
 # 0.10.0 - 2026-12-01
 
 ## Breaking Changes

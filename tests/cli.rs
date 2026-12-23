@@ -313,3 +313,122 @@ fn cli_diagnostics_respect_no_color_env() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[test]
+fn cli_output_names_the_target() {
+    let root = setup_project(
+        "target_name",
+        &[("main.simf", "simc \"*\";\nfn main() {}\n")],
+    );
+
+    for target in ["elements", "bitcoin", "core"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+            .arg(root.join("main.simf"))
+            .args(["--target", target])
+            .output()
+            .expect("failed to run simc");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("\nTarget:\n{target}\n")),
+            "{stdout}"
+        );
+    }
+}
+
+#[cfg(not(feature = "serde"))]
+#[test]
+fn cli_without_serde_says_what_is_missing() {
+    for option in ["--wit=x", "--args=x", "--json"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+            .args(["main.simf", option])
+            .output()
+            .expect("failed to run simc");
+
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("--wit, --args and --json need the 'serde' feature"),
+            "{stderr}"
+        );
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn cli_reads_arguments_file_before_compiling() {
+    let root = setup_project(
+        "arguments_before_program",
+        &[("main.simf", "simc \"*\";\nfn main() { undefined }\n")],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+        .arg(root.join("main.simf"))
+        .args(["--args", "missing.args"])
+        .output()
+        .expect("failed to run simc");
+    let reason = std::fs::read_to_string("missing.args").unwrap_err();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(&reason.to_string()), "{stderr}");
+    assert!(!stderr.contains("undefined"), "{stderr}");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn cli_names_the_values_file_it_cannot_use() {
+    for (option, name) in [("--wit", "witness::X"), ("--args", "param::X")] {
+        let source = format!("simc \"*\";\nfn main() {{ assert!(jet::eq_32({name}, 0)); }}\n");
+        let root = setup_project(
+            &format!("values_file{option}"),
+            &[
+                ("main.simf", source.as_str()),
+                ("malformed", "?"),
+                ("mistyped", "{\"X\": \"true\"}"),
+            ],
+        );
+        let missing = root.join("missing");
+        let reason = std::fs::read_to_string(&missing).unwrap_err();
+
+        for (file, before, after) in [
+            ("missing", "Failed to read", reason.to_string()),
+            (
+                "malformed",
+                "Failed to parse",
+                "expected value at line 1 column 1".to_string(),
+            ),
+            (
+                "mistyped",
+                "Invalid value in",
+                "`X` is declared as `u32`: Expected expression of type `u32`, found type `bool`"
+                    .to_string(),
+            ),
+        ] {
+            let path = root.join(file);
+            let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+                .arg(root.join("main.simf"))
+                .arg(option)
+                .arg(&path)
+                .output()
+                .expect("failed to run simc");
+
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(
+                String::from_utf8(output.stderr).unwrap(),
+                format!("Error: {before} '{}': {after}\n", path.display())
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_prints_every_missing_argument() {
+    let output = run_simc_on_source(
+        "missing_arguments",
+        "simc \"*\";\nfn main() { assert!(jet::eq_32(param::A, param::B)); }\n",
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Parameter `A` is missing an argument\nParameter `B` is missing an argument\n\n"
+    );
+}
