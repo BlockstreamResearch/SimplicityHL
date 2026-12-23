@@ -1,14 +1,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::driver::MAIN_STR;
 use crate::error::{DiagnosticManager, Error, Span, WithSpan};
 use crate::parse::{self, Visibility};
 use crate::str::FunctionName;
 use crate::types::{EnumInfo, EnumVariantInfo, ResolvedType, TypeConstructible};
 
 use super::super::recovery::Failure;
-use super::super::scope::{ModuleId, ModuleItem, ProgramItems, Scope};
+use super::super::scope::{ModuleItem, ProgramAnalysis, ProgramItems, Scope};
 use super::super::{CustomFunction, Expression, FunctionParam, JetHinter, Program};
 use super::AbstractSyntaxTree;
 
@@ -49,26 +48,48 @@ impl Program {
         jet_hinter: Box<dyn JetHinter>,
         diagnostics: &mut DiagnosticManager,
     ) -> Option<Self> {
-        let (mut scope, items) = match Scope::for_program(from, jet_hinter) {
+        let (mut analysis, items) = match ProgramAnalysis::for_program(from, jet_hinter) {
             Ok(resolved) => resolved,
             Err(errors) => {
                 diagnostics.extend(errors);
                 return None;
             }
         };
-        let main = Self::analyze_main(from, &items, &mut scope);
-        scope.try_into_program(main, diagnostics)
+        let main = Self::analyze_declarations(from, items, &mut analysis);
+        analysis.try_into_program(main, diagnostics)
     }
 
-    /// Analyze every item and return the body of the single main function.
-    fn analyze_main(
+    /// Analyze every declaration and return the body of the single main function.
+    fn analyze_declarations(
         from: &parse::Program,
-        program: &ProgramItems<'_>,
-        scope: &mut Scope,
+        items: ProgramItems<'_>,
+        analysis: &mut ProgramAnalysis,
     ) -> Result<Expression, Failure> {
         let mut main = MainState::Missing;
-        analyze_module(ModuleId::ROOT, program, scope, &mut main);
-        debug_assert!(scope.is_outside_function());
+        for declaration in items.declarations {
+            let mut scope = analysis.scope(&declaration);
+            match declaration.item {
+                ModuleItem::Function(pending, decl) => {
+                    let function = analyze_custom_function(decl, &mut scope);
+                    analysis.define_function(pending, function);
+                }
+                ModuleItem::TypeAlias(pending, decl) => {
+                    let resolved = scope.resolve_or_never(decl.ty(), decl);
+                    analysis.define_type(pending, resolved);
+                }
+                ModuleItem::Enum(pending, decl) => {
+                    let resolved = analyze_enum(decl, &mut scope);
+                    analysis.define_type(pending, resolved);
+                }
+                ModuleItem::Main(decl) => match analyze_main_function(decl, &mut scope) {
+                    Ok(body) => main.record_ok(body),
+                    Err(failure) => {
+                        scope.report(failure);
+                        main.record_failed();
+                    }
+                },
+            }
+        }
 
         match main {
             MainState::Found(body) => Ok(body),
@@ -81,47 +102,6 @@ impl Program {
             MainState::Missing => Err(Error::MainRequired).with_span(from)?,
         }
     }
-}
-
-/// Analyze the items of `module` in source order.
-///
-/// Records each successfully analyzed `main` body into `main`. A failing
-/// `main` is reported to `scope` and marked as failed so analysis continues
-/// for the remaining items without emitting a spurious `MainRequired` error.
-fn analyze_module(
-    module: ModuleId,
-    program: &ProgramItems<'_>,
-    scope: &mut Scope,
-    main: &mut MainState,
-) {
-    scope.in_module(module, |scope| {
-        for &entry in program.of(module) {
-            match entry {
-                ModuleItem::Function(id, decl) => {
-                    let function = analyze_custom_function(decl, scope);
-                    scope.define_function(id, function);
-                }
-                ModuleItem::TypeAlias(id, decl) => {
-                    let resolved = scope.resolve_or_never(decl.ty(), decl);
-                    scope.define_type(id, resolved);
-                }
-                ModuleItem::Enum(id, decl) => {
-                    let resolved = analyze_enum(decl, scope);
-                    scope.define_type(id, resolved);
-                }
-                ModuleItem::Main(decl) => match analyze_main_function(decl, scope) {
-                    Ok(body) => main.record_ok(body),
-                    Err(failure) => {
-                        scope.report(failure);
-                        main.record_failed();
-                    }
-                },
-                ModuleItem::Module(child) => {
-                    analyze_module(child, program, scope, main);
-                }
-            }
-        }
-    });
 }
 
 /// A broken enum becomes `!`, so its uses are not reported again.
@@ -178,12 +158,7 @@ fn analyze_enum(decl: &parse::EnumDeclaration, scope: &mut Scope) -> ResolvedTyp
 ///
 /// A broken signature or body still produces a [`CustomFunction`] so call sites
 /// do not report spurious undefined-function errors.
-pub(super) fn analyze_custom_function(from: &parse::Function, scope: &mut Scope) -> CustomFunction {
-    debug_assert_ne!(from.name(), MAIN_STR);
-    assert!(
-        scope.is_outside_function(),
-        "Variables live only inside the function"
-    );
+fn analyze_custom_function(from: &parse::Function, scope: &mut Scope) -> CustomFunction {
     let mut seen_params = HashSet::new();
 
     let params = from
@@ -213,13 +188,10 @@ pub(super) fn analyze_custom_function(from: &parse::Function, scope: &mut Scope)
             scope.resolve_or_never(aliased, from)
         });
 
-    let body = scope.in_function(|scope| {
-        for param in params.iter() {
-            scope.insert_variable(param.identifier().clone(), param.ty().clone());
-        }
-        Expression::analyze(from.body(), &ret, scope).map(Arc::new)
-    });
-
+    for param in params.iter() {
+        scope.insert_variable(param.identifier().clone(), param.ty().clone());
+    }
+    let body = Expression::analyze(from.body(), &ret, scope).map(Arc::new);
     let body = body.map_err(|failure| scope.report(failure)).ok();
     CustomFunction {
         params,
@@ -230,10 +202,6 @@ pub(super) fn analyze_custom_function(from: &parse::Function, scope: &mut Scope)
 }
 
 fn analyze_main_function(from: &parse::Function, scope: &mut Scope) -> Result<Expression, Failure> {
-    assert!(
-        scope.is_outside_function(),
-        "Variables live only inside the function"
-    );
     let unit = ResolvedType::unit();
 
     if matches!(from.visibility(), Visibility::Public) {
@@ -251,5 +219,5 @@ fn analyze_main_function(from: &parse::Function, scope: &mut Scope) -> Result<Ex
         }
     }
 
-    scope.in_main(|scope| Expression::analyze(from.body(), &unit, scope))
+    Expression::analyze(from.body(), &unit, scope)
 }

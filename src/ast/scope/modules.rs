@@ -4,12 +4,12 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::ast::CustomFunction;
 use crate::driver::MAIN_STR;
 use crate::error::{Diagnostic, Error, Span};
 use crate::parse::{self, Visibility};
 use crate::str::{AliasName, FunctionName, ModuleName};
-use crate::types::ResolvedType;
+
+use super::definitions::{Definitions, FunctionId, Pending, TypeId};
 
 /// A module is identified by its ID, so an alias of a module refers to the same module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -18,13 +18,6 @@ pub struct ModuleId(usize);
 impl ModuleId {
     pub const ROOT: Self = Self(0);
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FunctionId(usize);
-
-/// Identifies a type alias or an enum declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TypeId(usize);
 
 /// Types and modules share one namespace, as in Rust.
 /// Functions live in the other namespace.
@@ -124,32 +117,23 @@ fn duplicate_error(name: &str, origin: BindingOrigin, first: Def, second: Def) -
     }
 }
 
-/// One item in a module, in source order, ready for analysis.
-#[derive(Clone, Copy)]
+/// A named definition carries its publication token. `main` has no binding.
 pub enum ModuleItem<'a> {
-    Function(FunctionId, &'a parse::Function),
+    Function(Pending<FunctionId>, &'a parse::Function),
     Main(&'a parse::Function),
-    TypeAlias(TypeId, &'a parse::TypeAlias),
-    Enum(TypeId, &'a parse::EnumDeclaration),
-    Module(ModuleId),
+    TypeAlias(Pending<TypeId>, &'a parse::TypeAlias),
+    Enum(Pending<TypeId>, &'a parse::EnumDeclaration),
 }
 
-/// Source-order item layout of every module in a program.
+pub struct Declaration<'a> {
+    pub module: ModuleId,
+    pub item: ModuleItem<'a>,
+}
+
+/// Declarations in source order, descending into each module at its declaration.
+#[derive(Default)]
 pub struct ProgramItems<'a> {
-    modules: Vec<Vec<ModuleItem<'a>>>,
-}
-
-impl<'a> ProgramItems<'a> {
-    fn new() -> Self {
-        Self {
-            modules: vec![Vec::new()],
-        }
-    }
-
-    /// The items of `module`, in source order.
-    pub fn of(&self, module: ModuleId) -> &[ModuleItem<'a>] {
-        &self.modules[module.0]
-    }
+    pub declarations: Vec<Declaration<'a>>,
 }
 
 /// The names in one namespace of a module.
@@ -192,19 +176,15 @@ impl ModuleScope {
     }
 }
 
-/// The modules of a program and their analyzed definitions.
+/// The names bound by declarations and imports in each module.
 pub(super) struct ModuleTree {
     modules: Vec<ModuleScope>,
-    functions: Vec<Option<CustomFunction>>,
-    types: Vec<Option<ResolvedType>>,
 }
 
 impl Default for ModuleTree {
     fn default() -> Self {
         Self {
             modules: vec![ModuleScope::new(ModuleId::ROOT)],
-            functions: Vec::new(),
-            types: Vec::new(),
         }
     }
 }
@@ -278,34 +258,25 @@ impl ModuleTree {
         errors
     }
 
-    pub(super) fn lookup_function(&self, module: ModuleId, name: &str) -> Option<&CustomFunction> {
+    pub(super) fn function_id(&self, module: ModuleId, name: &str) -> Option<FunctionId> {
         match self.modules[module.0].functions.bound.get(name)?.def {
-            Def::Function(id) => self.functions[id.0].as_ref(),
+            Def::Function(id) => Some(id),
             Def::Module(_) | Def::Type(_) => None,
         }
     }
 
-    pub(super) fn lookup_type(&self, module: ModuleId, name: &str) -> Option<&ResolvedType> {
+    pub(super) fn type_id(&self, module: ModuleId, name: &str) -> Option<TypeId> {
         match self.modules[module.0].types.bound.get(name)?.def {
-            Def::Type(id) => self.types[id.0].as_ref(),
+            Def::Type(id) => Some(id),
             Def::Module(_) | Def::Function(_) => None,
         }
-    }
-
-    pub(super) fn define_function(&mut self, id: FunctionId, function: CustomFunction) {
-        debug_assert!(self.functions[id.0].is_none(), "function defined twice");
-        self.functions[id.0] = Some(function);
-    }
-
-    pub(super) fn define_type(&mut self, id: TypeId, ty: ResolvedType) {
-        debug_assert!(self.types[id.0].is_none(), "type defined twice");
-        self.types[id.0] = Some(ty);
     }
 }
 
 /// The modules and local declarations of a program before imports are resolved.
 pub(super) struct Collected<'a> {
     pub(super) tree: ModuleTree,
+    pub(super) definitions: Definitions,
     pub(super) items: ProgramItems<'a>,
     pub(super) uses: Vec<(ModuleId, &'a parse::UseDecl)>,
 }
@@ -315,7 +286,8 @@ impl<'a> Collected<'a> {
     pub(super) fn new(program: &'a parse::Program) -> Self {
         let mut collected = Self {
             tree: ModuleTree::default(),
-            items: ProgramItems::new(),
+            definitions: Definitions::default(),
+            items: ProgramItems::default(),
             uses: Vec::new(),
         };
         collected.collect(ModuleId::ROOT, program.items());
@@ -324,43 +296,43 @@ impl<'a> Collected<'a> {
 
     fn collect(&mut self, module: ModuleId, items: &'a [parse::Item]) {
         for item in items {
-            let entry = match item {
+            let item = match item {
                 parse::Item::TypeAlias(alias) => {
-                    let id = self.alloc_type();
+                    let pending = self.definitions.reserve_type();
                     self.declare(
                         module,
                         alias.name().as_inner(),
-                        Def::Type(id),
+                        Def::Type(pending.id()),
                         *alias.visibility(),
                         *alias.as_ref(),
                     );
-                    ModuleItem::TypeAlias(id, alias)
+                    ModuleItem::TypeAlias(pending, alias)
                 }
                 parse::Item::EnumDeclaration(decl) => {
-                    let id = self.alloc_type();
+                    let pending = self.definitions.reserve_type();
                     self.declare(
                         module,
                         decl.name().as_inner(),
-                        Def::Type(id),
+                        Def::Type(pending.id()),
                         *decl.visibility(),
                         *decl.as_ref(),
                     );
-                    ModuleItem::Enum(id, decl)
+                    ModuleItem::Enum(pending, decl)
                 }
                 parse::Item::Function(function) if function.name() == MAIN_STR => {
                     // `main` is not bound as a name that items can import or call.
                     ModuleItem::Main(function)
                 }
                 parse::Item::Function(function) => {
-                    let id = self.alloc_function();
+                    let pending = self.definitions.reserve_function();
                     self.declare(
                         module,
                         function.name().as_inner(),
-                        Def::Function(id),
+                        Def::Function(pending.id()),
                         *function.visibility(),
                         *function.as_ref(),
                     );
-                    ModuleItem::Function(id, function)
+                    ModuleItem::Function(pending, function)
                 }
                 parse::Item::Module(child) => {
                     let id = self.alloc_module();
@@ -372,7 +344,7 @@ impl<'a> Collected<'a> {
                         *child.as_ref(),
                     );
                     self.collect(id, child.items());
-                    ModuleItem::Module(id)
+                    continue;
                 }
                 parse::Item::Use(use_decl) => {
                     self.uses.push((module, use_decl));
@@ -380,7 +352,7 @@ impl<'a> Collected<'a> {
                 }
                 parse::Item::Ignored => continue,
             };
-            self.items.modules[module.0].push(entry);
+            self.items.declarations.push(Declaration { module, item });
         }
         self.tree.modules[module.0].subtree_end = self.tree.modules.len();
     }
@@ -388,19 +360,6 @@ impl<'a> Collected<'a> {
     fn alloc_module(&mut self) -> ModuleId {
         let id = ModuleId(self.tree.modules.len());
         self.tree.modules.push(ModuleScope::new(id));
-        self.items.modules.push(Vec::new());
-        id
-    }
-
-    fn alloc_function(&mut self) -> FunctionId {
-        let id = FunctionId(self.tree.functions.len());
-        self.tree.functions.push(None);
-        id
-    }
-
-    fn alloc_type(&mut self) -> TypeId {
-        let id = TypeId(self.tree.types.len());
-        self.tree.types.push(None);
         id
     }
 

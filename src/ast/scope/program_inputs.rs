@@ -11,7 +11,7 @@ use crate::TemplateProgramWitness;
 
 /// Everything the analyzed [`Program`] stores besides its `main` body.
 #[derive(Default)]
-pub(super) struct ProgramInputs {
+pub struct ProgramInputs {
     parameters: HashMap<TemplateProgramWitness, ResolvedType>,
     witnesses: HashMap<TemplateProgramWitness, ResolvedType>,
     call_tracker: CallTracker,

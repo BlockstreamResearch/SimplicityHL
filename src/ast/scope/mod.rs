@@ -2,8 +2,10 @@
 //!
 //! `Collected` gives each module and definition an ID and binds the names that items declare.
 //! `imports::resolve` then binds the names that `use` declarations import.
-//! Analysis runs last and looks up names in the module that contains the item.
+//! `ProgramAnalysis` visits each declaration, and `Definitions` stores the results by ID.
+//! `Scope` looks up the names that one declaration uses, and `Locals` holds its variables.
 
+mod definitions;
 mod imports;
 mod locals;
 mod modules;
@@ -18,50 +20,24 @@ use crate::str::{AliasName, FunctionName, Identifier};
 use crate::types::{AliasedType, ResolvedType};
 use crate::TemplateProgramWitness;
 
+use self::definitions::{Definitions, FunctionId, Pending, TypeId};
 use self::locals::Locals;
-use self::modules::{Collected, ModuleTree};
-pub(super) use self::modules::{FunctionId, ModuleId, ModuleItem, ProgramItems, TypeId};
-use self::program_inputs::ProgramInputs;
+use self::modules::{Collected, Declaration, ModuleId, ModuleTree};
+pub(super) use self::modules::{ModuleItem, ProgramItems};
+pub(super) use self::program_inputs::ProgramInputs;
 use super::recovery::{mentions_never, Failure};
 use super::{CustomFunction, ElementsJetHinter, Expression, JetHinter, Program};
 
-/// Scope for generating the abstract syntax tree.
-///
-/// The scope is used for:
-/// 1. Assigning types to each variable
-/// 2. Resolving type aliases
-/// 3. Assigning types to each witness expression
-/// 4. Resolving calls to custom functions
-pub(super) struct Scope {
+/// State shared across declarations. Only the program pass can publish definitions.
+pub(super) struct ProgramAnalysis {
     modules: ModuleTree,
-    current_module: ModuleId,
-    locals: Locals,
+    definitions: Definitions,
     inputs: ProgramInputs,
-
-    is_main: bool,
-    /// Allow enum constructions to name an enum by its declared name even
-    /// when that name is not an alias in scope. Enabled only for value
-    /// parsing (witness and argument files), which runs without a scope.
-    unscoped_enum_names: bool,
-    jet_hinter: Box<dyn JetHinter>,
-    /// Errors reported during analysis that did not stop it.
     diagnostics: Vec<Diagnostic>,
+    jet_hinter: Box<dyn JetHinter>,
 }
 
-impl Default for Scope {
-    fn default() -> Self {
-        Self::new(
-            // TODO: Should be passed in global configuration
-            Box::new(ElementsJetHinter),
-        )
-    }
-}
-
-impl Scope {
-    pub(super) fn new(jet_hinter: Box<dyn JetHinter>) -> Self {
-        Self::with_modules(ModuleTree::default(), jet_hinter)
-    }
-
+impl ProgramAnalysis {
     /// Collect the modules and definitions of `program` and resolve its imports.
     /// Fails with every name bound twice and every import that cannot be resolved.
     pub(super) fn for_program<'a>(
@@ -74,22 +50,113 @@ impl Scope {
             return Err(errors);
         }
 
-        Ok((Self::with_modules(modules, jet_hinter), collected.items))
+        let analysis = Self {
+            modules,
+            definitions: collected.definitions,
+            inputs: ProgramInputs::default(),
+            diagnostics: errors,
+            jet_hinter,
+        };
+        Ok((analysis, collected.items))
     }
 
-    fn with_modules(modules: ModuleTree, jet_hinter: Box<dyn JetHinter>) -> Self {
-        Self {
-            modules,
-            current_module: ModuleId::ROOT,
+    /// Each declaration sees earlier definitions and starts with fresh locals.
+    pub(super) fn scope(&mut self, declaration: &Declaration) -> Scope<'_> {
+        let view = ModuleView {
+            module: declaration.module,
+            modules: &self.modules,
+            definitions: &self.definitions,
+        };
+        Scope {
+            kind: match declaration.item {
+                ModuleItem::Main(_) => BodyKind::Main(view),
+                _ => BodyKind::Item(view),
+            },
             locals: Locals::default(),
-            inputs: ProgramInputs::default(),
-            is_main: false,
-            unscoped_enum_names: false,
-            jet_hinter,
-            diagnostics: Vec::new(),
+            inputs: &mut self.inputs,
+            diagnostics: &mut self.diagnostics,
+            jet_hinter: self.jet_hinter.as_ref(),
         }
     }
 
+    pub(super) fn define_function(
+        &mut self,
+        pending: Pending<FunctionId>,
+        function: CustomFunction,
+    ) {
+        self.definitions.define_function(pending, function);
+    }
+
+    pub(super) fn define_type(&mut self, pending: Pending<TypeId>, ty: ResolvedType) {
+        self.definitions.define_type(pending, ty);
+    }
+
+    /// Build the program only if every declaration analyzed without errors.
+    pub(super) fn try_into_program(
+        mut self,
+        main: Result<Expression, Failure>,
+        diagnostics: &mut DiagnosticManager,
+    ) -> Option<Program> {
+        match main {
+            Ok(main) if self.diagnostics.is_empty() => return Some(self.inputs.into_program(main)),
+            Err(Failure::New(error)) => self.diagnostics.push(error),
+            Ok(_) | Err(Failure::Reported) => {}
+        }
+        diagnostics.extend(self.diagnostics);
+        None
+    }
+}
+
+/// Read-only access to names in the module that contains a declaration.
+#[derive(Clone, Copy)]
+struct ModuleView<'a> {
+    module: ModuleId,
+    modules: &'a ModuleTree,
+    definitions: &'a Definitions,
+}
+
+impl<'a> ModuleView<'a> {
+    fn get_alias(self, name: &AliasName) -> Option<&'a ResolvedType> {
+        let id = self.modules.type_id(self.module, name.as_str())?;
+        self.definitions.ty(id)
+    }
+
+    fn get_function(self, name: &FunctionName) -> Option<&'a CustomFunction> {
+        let id = self.modules.function_id(self.module, name.as_str())?;
+        self.definitions.function(id)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BodyKind<'a> {
+    /// The `main` function, which is the only body that can use witnesses.
+    Main(ModuleView<'a>),
+    /// Any other function, type alias, or enum.
+    Item(ModuleView<'a>),
+    /// A standalone value, which belongs to no module.
+    Value,
+}
+
+impl<'a> BodyKind<'a> {
+    /// The module whose names the body can use.
+    fn module(self) -> Option<ModuleView<'a>> {
+        match self {
+            Self::Main(view) | Self::Item(view) => Some(view),
+            Self::Value => None,
+        }
+    }
+}
+
+/// One lexical frame in a declaration or standalone value.
+pub(super) struct Scope<'a> {
+    kind: BodyKind<'a>,
+    locals: Locals<'a>,
+    inputs: &'a mut ProgramInputs,
+    diagnostics: &'a mut Vec<Diagnostic>,
+    jet_hinter: &'a dyn JetHinter,
+}
+
+impl<'a> Scope<'a> {
     /// Record an error without stopping analysis.
     ///
     /// A failure that was already reported is not recorded again.
@@ -141,144 +208,46 @@ impl Scope {
 
     /// Scope for parsing values from witness and argument files: empty,
     /// except that enum constructions may name an enum by its declared name.
-    pub(super) fn for_value_parsing() -> Self {
+    pub(super) fn for_value_parsing(
+        inputs: &'a mut ProgramInputs,
+        diagnostics: &'a mut Vec<Diagnostic>,
+    ) -> Self {
         Self {
-            unscoped_enum_names: true,
-            ..Self::default()
+            kind: BodyKind::Value,
+            locals: Locals::default(),
+            inputs,
+            diagnostics,
+            jet_hinter: &ElementsJetHinter,
         }
     }
 
     pub(super) fn unscoped_enum_names(&self) -> bool {
-        self.unscoped_enum_names
+        matches!(self.kind, BodyKind::Value)
     }
 
     pub(super) fn jet_hinter(&self) -> &dyn JetHinter {
-        self.jet_hinter.as_ref()
+        self.jet_hinter
     }
 
-    /// Consume the scope and return the errors reported during analysis.
-    pub(super) fn into_diagnostics(self) -> Vec<Diagnostic> {
-        self.diagnostics
+    pub(super) fn in_block<T>(&mut self, analyze: impl FnOnce(&mut Scope<'_>) -> T) -> T {
+        analyze(&mut Scope {
+            kind: self.kind,
+            locals: self.locals.child(),
+            inputs: self.inputs,
+            diagnostics: self.diagnostics,
+            jet_hinter: self.jet_hinter,
+        })
     }
 
-    pub(super) fn is_outside_function(&self) -> bool {
-        // Entering a function body pushes a new map of variables,
-        // and every nested block inside it pushes another one.
-        // The stack is empty only when we are not inside any function.
-        self.locals.depth() == 0
-    }
-
-    /// Analyze within a nested block scope and restore the previous scope afterwards
-    pub(super) fn in_block<T>(&mut self, analyze: impl FnOnce(&mut Self) -> T) -> T {
-        let outer_depth = self.locals.depth();
-        self.locals.enter_block();
-        let result = analyze(self);
-        debug_assert_eq!(
-            self.locals.depth(),
-            outer_depth + 1,
-            "Unbalanced nested block scopes"
-        );
-        self.locals.exit_block();
-        debug_assert_eq!(
-            self.locals.depth(),
-            outer_depth,
-            "Block scope was not restored"
-        );
-        result
-    }
-
-    /// Analyze within a function scope and restore the outside-function state afterwards
-    pub(super) fn in_function<T>(&mut self, analyze: impl FnOnce(&mut Self) -> T) -> T {
-        debug_assert!(self.is_outside_function(), "Already inside a function body");
-        let result = self.in_block(analyze);
-        debug_assert!(
-            self.is_outside_function(),
-            "Function scope was not restored"
-        );
-        result
-    }
-
-    /// Analyze within a match-arm scope and restore the enclosing scope afterwards
-    pub(super) fn in_match_arm<T>(&mut self, analyze: impl FnOnce(&mut Self) -> T) -> T {
+    /// A match arm binds its variables in a block of its own.
+    pub(super) fn in_match_arm<T>(&mut self, analyze: impl FnOnce(&mut Scope<'_>) -> T) -> T {
         self.in_block(analyze)
     }
 
-    /// Push the scope of the main function onto the stack.
-    ///
-    /// ## Panics
-    ///
-    /// - Already inside the main function.
-    /// - Already inside a function body.
-    fn enter_main(&mut self) {
-        assert!(!self.is_main, "Already inside main function");
-        assert!(self.is_outside_function(), "Already inside a function body");
-        self.locals.enter_block();
-        self.is_main = true;
-    }
-
-    /// Analyze within the main-function scope and restore the outside-function state afterwards.
-    pub(super) fn in_main<T>(&mut self, analyze: impl FnOnce(&mut Self) -> T) -> T {
-        self.enter_main();
-        let result = analyze(self);
-
-        debug_assert!(self.is_main, "Main scope was exited during analysis");
-        debug_assert_eq!(
-            self.locals.depth(),
-            1,
-            "Unbalanced nested blocks in main scope"
-        );
-
-        self.exit_main();
-        debug_assert!(!self.is_main, "Main scope was not restored");
-        debug_assert!(
-            self.is_outside_function(),
-            "Main function scope was not restored"
-        );
-        result
-    }
-
-    /// Pop the scope of the main function from the stack.
-    ///
-    /// ## Panics
-    ///
-    /// - Not inside the main function.
-    /// - Unclosed nested blocks remain.
-    fn exit_main(&mut self) {
-        assert!(self.is_main, "Current scope is not inside main function");
-        self.locals.exit_block();
-        self.is_main = false;
-        assert!(
-            self.is_outside_function(),
-            "Current scope is not nested in topmost scope"
-        )
-    }
-
-    /// Analyze within `module` and restore the enclosing module on exit.
-    pub(super) fn in_module<T>(
-        &mut self,
-        module: ModuleId,
-        analyze: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let outer = std::mem::replace(&mut self.current_module, module);
-        let guard = ModuleGuard {
-            scope: self,
-            outer,
-            expected: module,
-        };
-        analyze(guard.scope)
-    }
-
-    pub(super) fn define_function(&mut self, id: FunctionId, function: CustomFunction) {
-        self.modules.define_function(id, function);
-    }
-
-    pub(super) fn define_type(&mut self, id: TypeId, ty: ResolvedType) {
-        self.modules.define_type(id, ty);
-    }
-
     pub(super) fn get_alias(&self, name: &AliasName) -> Result<ResolvedType, Error> {
-        self.modules
-            .lookup_type(self.current_module, name.as_str())
+        self.kind
+            .module()
+            .and_then(|view| view.get_alias(name))
             .cloned()
             .ok_or_else(|| Error::UndefinedAlias { name: name.clone() })
     }
@@ -288,17 +257,14 @@ impl Scope {
     }
 
     pub(super) fn get_function(&self, name: &FunctionName) -> Result<CustomFunction, Error> {
-        self.modules
-            .lookup_function(self.current_module, name.as_str())
+        self.kind
+            .module()
+            .and_then(|view| view.get_function(name))
             .cloned()
             .ok_or_else(|| Error::FunctionUndefined { name: name.clone() })
     }
 
     /// Insert a variable into the current block.
-    ///
-    /// ## Panics
-    ///
-    /// - No active block.
     pub(super) fn insert_variable(&mut self, identifier: Identifier, ty: ResolvedType) {
         self.locals.insert(identifier, ty);
     }
@@ -353,88 +319,14 @@ impl Scope {
         name: TemplateProgramWitness,
         ty: ResolvedType,
     ) -> Result<(), Error> {
-        if !self.is_main {
+        if !matches!(self.kind, BodyKind::Main(_)) {
             return Err(Error::WitnessOutsideMain);
         }
 
         self.inputs.insert_witness(name, ty)
     }
 
-    /// Consume the scope and build the analyzed program with the given `main` body.
-    pub(super) fn try_into_program(
-        mut self,
-        main: Result<Expression, Failure>,
-        diagnostics: &mut DiagnosticManager,
-    ) -> Option<Program> {
-        let main = main.map_err(|failure| self.report(failure));
-        match main {
-            Ok(main) if self.diagnostics.is_empty() => Some(self.inputs.into_program(main)),
-            _ => {
-                diagnostics.extend(self.diagnostics);
-                None
-            }
-        }
-    }
-
     pub(super) fn track_call<S: AsRef<Span>>(&mut self, span: &S, name: TrackedCallName) {
         self.inputs.track_call(span, name);
-    }
-}
-
-/// Restores [`Scope::current_module`] on exit, including during an unwind.
-struct ModuleGuard<'a> {
-    scope: &'a mut Scope,
-    outer: ModuleId,
-    expected: ModuleId,
-}
-
-impl Drop for ModuleGuard<'_> {
-    fn drop(&mut self) {
-        let inner = std::mem::replace(&mut self.scope.current_module, self.outer);
-        if !std::thread::panicking() {
-            debug_assert_eq!(
-                inner, self.expected,
-                "Current module changed during analysis"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod scope_balance_tests {
-    use std::panic::{catch_unwind, AssertUnwindSafe};
-
-    use crate::parse::ParseFromStr;
-
-    use super::*;
-
-    #[test]
-    fn scopes_are_restored_after_failed_analysis() {
-        let program = parse::Program::parse_from_str("mod m {} fn main() {}").unwrap();
-        let (mut scope, items) = Scope::for_program(&program, Box::new(ElementsJetHinter)).unwrap();
-        let ModuleItem::Module(child) = items.of(ModuleId::ROOT)[0] else {
-            panic!("expected child module");
-        };
-
-        scope.locals.enter_block();
-        let result: Result<(), ()> = scope.in_block(|_| Err(()));
-        assert!(result.is_err());
-        assert_eq!(scope.locals.depth(), 1);
-        scope.locals.exit_block();
-
-        let result: Result<(), ()> = scope.in_main(|_| Err(()));
-        assert!(result.is_err());
-        assert!(!scope.is_main);
-        assert!(scope.is_outside_function());
-
-        let result: Result<(), ()> = scope.in_module(child, |_| Err(()));
-        assert!(result.is_err());
-        assert_eq!(scope.current_module, ModuleId::ROOT);
-
-        let panicked = catch_unwind(AssertUnwindSafe(|| {
-            scope.in_module(child, |_| panic!("unwind"));
-        }));
-        assert!(panicked.is_err());
-        assert_eq!(scope.current_module, ModuleId::ROOT);
     }
 }
