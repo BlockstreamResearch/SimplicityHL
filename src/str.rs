@@ -389,14 +389,3 @@ pub struct SymbolName(Arc<str>);
 
 wrapped_string!(SymbolName, "unresolved symbol name");
 impl_arbitrary_lowercase_alpha!(SymbolName);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    impl Identifier {
-        pub fn dummy(name: &str) -> Self {
-            Self(std::sync::Arc::from(name))
-        }
-    }
-}

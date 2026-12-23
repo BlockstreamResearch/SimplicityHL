@@ -11,8 +11,7 @@ declared [SemVer](https://semver.org) range, compilation stops with a clear mess
 before lexing — even when the rest of the file is written for a newer language
 version. Without a directive the file still compiles and `simc` prints a warning.
 The directive must be the first non-comment item, at most once per file; `simc` is
-a reserved keyword. In multi-file projects the entry file and every reachable
-dependency are checked.
+a reserved keyword.
 
 Range versions are plain `x.y.z` numbers: pre-release tags are not allowed in a
 directive, and a pre-release compiler (e.g. `0.6.0-rc.2`) counts as its base

@@ -80,30 +80,6 @@ fn enum_declaration_inside_module_errors() {
 }
 
 #[test]
-fn enum_declaration_in_dependency_errors() {
-    use crate::ast::tests::analyze_multifile;
-
-    // FIXME: An enum's declared name is its identity in the ABI, so enums may only be declared in the program's own files.
-    let result = analyze_multifile(vec![
-        (
-            "main.simf",
-            "use lib::A::helper;
-            fn main() { helper(); }",
-        ),
-        (
-            "libs/lib/A.simf",
-            "pub enum Status { On, Off, } pub fn helper() {}",
-        ),
-    ]);
-
-    let err = result.expect_err("enums in dependency files must be rejected");
-    assert!(
-        err.contains("dependency"),
-        "error should say enums cannot live in dependency files: {err}"
-    );
-}
-
-#[test]
 fn enum_payload_match_binds_payload() {
     let result = analyze(
         "enum Action { Refresh(u32, bool), Cold, }

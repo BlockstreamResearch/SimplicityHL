@@ -1,2 +1,0 @@
-pub type CoreSmth = u32;
-pub fn core_val() -> CoreSmth { 42 }

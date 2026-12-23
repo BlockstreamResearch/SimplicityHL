@@ -86,10 +86,6 @@ impl CanonSourceFile {
         &self.name
     }
 
-    pub fn str_name(&self) -> String {
-        self.name.as_path().display().to_string()
-    }
-
     pub fn content(&self) -> Arc<str> {
         self.content.clone()
     }
@@ -110,42 +106,18 @@ impl CanonPath {
     pub fn canonicalize(path: &Path) -> Result<Self, String> {
         // We use `map_err` here to intercept the generic OS error and enrich
         // it with the specific path that failed
-        let canon_path = std::fs::canonicalize(path).map_err(|err| {
-            format!(
-                "Failed to find library target path '{}' :{}",
-                path.display(),
-                err
-            )
-        })?;
+        let canon_path = std::fs::canonicalize(path)
+            .map_err(|err| format!("Failed to find path '{}': {}", path.display(), err))?;
 
         Ok(Self(Arc::from(canon_path.as_path())))
     }
 
-    /// Appends a logical module path to this physical root directory and verifies it.
-    /// It automatically appends the `.simf` extension to the final path *before* asking
-    /// the OS to verify its existence.
-    pub fn join(&self, parts: &[&str]) -> Result<Self, String> {
-        let mut new_path = self.0.to_path_buf();
-
-        for part in parts {
-            new_path.push(part);
-        }
-
-        Self::canonicalize(&new_path.with_extension("simf"))
-    }
-
-    /// Check if the current file is executing inside the context's directory tree.
-    /// This prevents a file in `/project_a/` from using a dependency meant for `/project_b/`
+    /// Whether this path lies inside the directory tree of `path`.
     pub fn starts_with(&self, path: &CanonPath) -> bool {
         self.as_path().starts_with(path.as_path())
     }
 
     pub fn as_path(&self) -> &Path {
         &self.0
-    }
-
-    #[cfg(test)]
-    pub fn dummy_for_test(path: &Path) -> Self {
-        Self(Arc::from(path))
     }
 }
