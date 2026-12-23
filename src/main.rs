@@ -3,136 +3,99 @@ mod cli;
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use clap::{Arg, ArgAction, Command};
+use clap::Parser;
 
 use simplicityhl::error::should_color;
 use simplicityhl::version::SimcDirective;
 use simplicityhl::{source::CanonPath, source::CanonSourceFile, Target, TemplateAst};
 use simplicityhl::{UnstableFeature, UnstableFeatures};
-use std::path::Path;
-use std::{env, io};
+use std::io;
+use std::path::PathBuf;
 
 use crate::cli::Output;
 
 const TARGET_HELP: &str = "Target platform for compilation";
 
+#[derive(Debug, Parser)]
+#[command(
+    name = env!("CARGO_BIN_NAME"),
+    about = "\
+        Compile the given SimplicityHL program and print the resulting Simplicity base64 string.\n\
+        If a SimplicityHL witness is provided, then use it to satisfy the program."
+)]
+struct Cli {
+    /// SimplicityHL program file to build
+    #[arg(value_name = "PROGRAM_FILE")]
+    prog_file: PathBuf,
+
+    /// File containing the witness data
+    #[arg(long = "wit", short = 'w', value_name = "WITNESS_FILE")]
+    wit_file: Option<PathBuf>,
+
+    /// File containing the arguments data
+    #[arg(long = "args", short = 'a', value_name = "ARGUMENTS_FILE")]
+    args_file: Option<PathBuf>,
+
+    /// Include debug symbols in the output
+    #[arg(long)]
+    debug: bool,
+
+    /// Output in JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Additional ABI .simf contract types
+    #[arg(long)]
+    abi: bool,
+
+    #[arg(
+        long = "unstable-feature",
+        short = 'Z',
+        value_name = "FEATURE",
+        help = UnstableFeature::help_message()
+    )]
+    unstable_features: Vec<UnstableFeature>,
+
+    #[arg(
+        long,
+        short = 't',
+        value_parser = target_parser(),
+        default_value_t = Target::default(),
+        help = TARGET_HELP
+    )]
+    target: Target,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let command = {
-        Command::new(env!("CARGO_BIN_NAME"))
-            .about(
-                "\
-                Compile the given SimplicityHL program and print the resulting Simplicity base64 string.\n\
-                If a SimplicityHL witness is provided, then use it to satisfy the program (requires \
-                feature 'serde' to be enabled).\
-                ",
-            )
-            .arg(
-                Arg::new("prog_file")
-                    .required(true)
-                    .value_name("PROGRAM_FILE")
-                    .action(ArgAction::Set)
-                    .help("SimplicityHL program file to build"),
-            )
-            .arg(
-                Arg::new("wit_file")
-                    .long("wit")
-                    .short('w')
-                    .value_name("WITNESS_FILE")
-                    .action(ArgAction::Set)
-                    .help("File containing the witness data"),
-            )
-            .arg(
-                Arg::new("args_file")
-                    .long("args")
-                    .short('a')
-                    .value_name("ARGUMENTS_FILE")
-                    .action(ArgAction::Set)
-                    .help("File containing the arguments data"),
-            )
-            .arg(
-                Arg::new("debug")
-                    .long("debug")
-                    .action(ArgAction::SetTrue)
-                    .help("Include debug symbols in the output"),
-            )
-            .arg(
-                Arg::new("json")
-                    .long("json")
-                    .action(ArgAction::SetTrue)
-                    .help("Output in JSON"),
-            )
-            .arg(
-                Arg::new("abi")
-                    .long("abi")
-                    .action(ArgAction::SetTrue)
-                    .help("Additional ABI .simf contract types"),
-            )
-            .arg(
-                Arg::new("unstable_features")
-                    .long("unstable-feature")
-                    .short('Z')
-                    .value_name("FEATURE")
-                    .action(ArgAction::Append)
-                    .value_parser(clap::value_parser!(UnstableFeature))
-                    .help(simplicityhl::UnstableFeature::help_message()),
-            )
-            .arg(
-                Arg::new("target")
-                    .long("target")
-                    .short('t')
-                    .value_name("TARGET")
-                    .default_value("elements")
-                    .action(ArgAction::Set)
-                    .value_parser(target_parser())
-                    .help(TARGET_HELP),
-            )
-    };
+    let cli = Cli::parse();
 
-    let matches = command.get_matches();
+    #[cfg(not(feature = "serde"))]
+    if cli.wit_file.is_some() || cli.args_file.is_some() || cli.json {
+        return Err("--wit, --args and --json need the 'serde' feature".into());
+    }
 
-    let prog_file = matches.get_one::<String>("prog_file").unwrap();
-    let main_path = CanonPath::canonicalize(Path::new(prog_file))?;
+    let main_path = CanonPath::canonicalize(&cli.prog_file)?;
     let main_text = std::fs::read_to_string(main_path.as_path()).map_err(|e| e.to_string())?;
     // Entry file only.
     if let Some(warning) = SimcDirective::missing_warning(&main_text) {
         eprintln!("Warning: {warning}");
     }
-    let include_debug_symbols = matches.get_flag("debug");
-    let output_json = matches.get_flag("json");
-    let abi_param = matches.get_flag("abi");
-
-    let unstable_features = matches
-        .get_many::<UnstableFeature>("unstable_features")
-        .map_or_else(UnstableFeatures::none, |features| {
-            UnstableFeatures::new(features.copied())
-        });
+    let unstable_features = UnstableFeatures::new(cli.unstable_features.iter().copied());
 
     // Argument values are resolved against the program's parameter types,
     // so the file is parsed here and resolved once the template is built.
     #[cfg(feature = "serde")]
-    let unresolved_args: Option<simplicityhl::UnresolvedValues> =
-        match matches.get_one::<String>("args_file") {
-            None => None,
-            Some(args_file) => {
-                let args_path = Path::new(&args_file);
-                let args_text = std::fs::read_to_string(args_path).map_err(|e| e.to_string())?;
-                Some(serde_json::from_str(&args_text)?)
-            }
-        };
-    #[cfg(not(feature = "serde"))]
-    if matches.contains_id("args_file") {
-        return Err(
-            "Program was compiled without the 'serde' feature and cannot process .args files."
-                .into(),
-        );
-    }
-
-    let target = matches
-        .get_one::<Target>("target")
-        .expect("target argument should have a default value");
+    let unresolved_args: Option<simplicityhl::UnresolvedValues> = match &cli.args_file {
+        None => None,
+        Some(args_file) => {
+            let args_text = std::fs::read_to_string(args_file).map_err(|e| e.to_string())?;
+            Some(serde_json::from_str(&args_text)?)
+        }
+    };
 
     let source = CanonSourceFile::new(main_path.clone(), std::sync::Arc::from(main_text));
-    let template = match TemplateAst::from_file(source, &unstable_features, target.jet_hinter()) {
+    let template = match TemplateAst::from_file(source, &unstable_features, cli.target.jet_hinter())
+    {
         Ok(program) => program,
         Err(diags) => {
             let stderr = io::stderr();
@@ -154,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "serde"))]
     let args_opt = simplicityhl::Arguments::default();
 
-    let compiled = match template.instantiate(args_opt, include_debug_symbols) {
+    let compiled = match template.instantiate(args_opt, cli.debug) {
         Ok(program) => program,
         Err(e) => {
             eprintln!("{e}");
@@ -163,25 +126,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     #[cfg(feature = "serde")]
-    let witness_opt = matches
-        .get_one::<String>("wit_file")
+    let witness_opt = cli
+        .wit_file
+        .as_ref()
         .map(|wit_file| -> Result<simplicityhl::WitnessValues, String> {
-            let wit_path = Path::new(wit_file);
-            let wit_text = std::fs::read_to_string(wit_path).map_err(|e| e.to_string())?;
+            let wit_text = std::fs::read_to_string(wit_file).map_err(|e| e.to_string())?;
             let unresolved = serde_json::from_str::<simplicityhl::UnresolvedValues>(&wit_text)
                 .map_err(|e| e.to_string())?;
             unresolved.resolve(compiled.witness_types())
         })
         .transpose()?;
     #[cfg(not(feature = "serde"))]
-    let witness_opt = if matches.contains_id("wit_file") {
-        return Err(
-            "Program was compiled without the 'serde' feature and cannot process .wit files."
-                .into(),
-        );
-    } else {
-        None
-    };
+    let witness_opt = None;
 
     let (program_bytes, witness_bytes) = match witness_opt {
         Some(witness) => {
@@ -201,7 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let abi_opt = if abi_param {
+    let abi_opt = if cli.abi {
         Some(compiled.generate_abi_meta()?)
     } else {
         None
@@ -214,22 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         abi_meta: abi_opt,
         cmr: cmr_hex,
         compiler_version: compiled.compiler_version(),
-        target: *target,
+        target: cli.target,
     };
 
-    if output_json {
-        #[cfg(not(feature = "serde"))]
-        {
-            return Err(
-                "Program was compiled without the 'serde' feature and cannot output JSON.".into(),
-            );
-        }
-
-        #[cfg(feature = "serde")]
-        {
-            println!("{}", serde_json::to_string(&output)?);
-            return Ok(());
-        }
+    #[cfg(feature = "serde")]
+    if cli.json {
+        println!("{}", serde_json::to_string(&output)?);
+        return Ok(());
     }
 
     println!("{}", output);

@@ -334,3 +334,21 @@ fn cli_output_names_the_target() {
         );
     }
 }
+
+#[cfg(not(feature = "serde"))]
+#[test]
+fn cli_without_serde_says_what_is_missing() {
+    for option in ["--wit=x", "--args=x", "--json"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+            .args(["main.simf", option])
+            .output()
+            .expect("failed to run simc");
+
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("--wit, --args and --json need the 'serde' feature"),
+            "{stderr}"
+        );
+    }
+}
