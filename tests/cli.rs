@@ -352,3 +352,22 @@ fn cli_without_serde_says_what_is_missing() {
         );
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn cli_reads_arguments_file_before_compiling() {
+    let root = setup_project(
+        "arguments_before_program",
+        &[("main.simf", "simc \"*\";\nfn main() { undefined }\n")],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+        .arg(root.join("main.simf"))
+        .args(["--args", "missing.args"])
+        .output()
+        .expect("failed to run simc");
+    let reason = std::fs::read_to_string("missing.args").unwrap_err();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains(&reason.to_string()), "{stderr}");
+    assert!(!stderr.contains("undefined"), "{stderr}");
+}
