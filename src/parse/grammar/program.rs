@@ -1,18 +1,18 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use chumsky::input::ValueInput;
 use chumsky::prelude::{any, choice, just, nested_delimiters, recursive, via_parser};
 use chumsky::{select, IterParser, Parser};
 
-use crate::driver::CRATE_STR;
 use crate::error::{Error, Span};
 use crate::lexer::Token;
 use crate::str::{FunctionName, Identifier, ModuleName, SymbolName};
 use crate::types::AliasedType;
 
 use super::super::{
-    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, Program, TypeAlias,
-    UseDecl, UseItems, Visibility,
+    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, ModuleBody, PathRoot,
+    Program, TypeAlias, UseDecl, UseItems, UsePath, Visibility,
 };
 use super::{delimited_with_recovery, ChumskyParse, ParseError};
 
@@ -49,10 +49,7 @@ impl ChumskyParse for Program {
             .recover_with(via_parser(skip_until_next_item))
             .repeated()
             .collect::<Vec<Item>>()
-            .map_with(|items, e| Program {
-                items: Arc::from(items),
-                span: e.span(),
-            })
+            .map_with(|items, e| Program::new(items, e.span()))
     }
 }
 
@@ -150,30 +147,36 @@ impl ChumskyParse for UseDecl {
             .or_not()
             .map(Option::unwrap_or_default);
 
-        let first_segment = select! {
-            Token::Ident(ident) => Identifier::from_str_unchecked(ident),
-            Token::Crate => Identifier::from_str_unchecked(CRATE_STR),
-        };
+        let double_colon = just(Token::DoubleColon);
+        let supers = just(Token::Super)
+            .then_ignore(double_colon.clone())
+            .ignore_then(
+                just(Token::Super)
+                    .then_ignore(double_colon.clone())
+                    .repeated()
+                    .count(),
+            )
+            .map(|extra| PathRoot::Super(NonZeroUsize::MIN.saturating_add(extra)));
+        let root = choice((
+            select! {
+                Token::Crate => PathRoot::Crate,
+                Token::SelfLower => PathRoot::Current,
+                Token::Ident(ident) => PathRoot::Other(Identifier::from_str_unchecked(ident)),
+            }
+            .then_ignore(double_colon.clone()),
+            supers,
+        ))
+        .labelled("path root");
 
-        // Parse the base path prefix (e.g., `dependency_root_path::file::`, `dependency_root_path::dir::file::`,
-        // or `crate::dir::file::`). We require at least 2 segments here because a valid import needs a minimum
-        // of 3 items total: the dependency root path (or `crate`), the file, and the specific item.
-        //
-        // With the introduction of `mod` keyword and single-file flattening, 2 total segments are now
-        // valid: `crate::item`, where `crate` is the program root.
-        let path = first_segment
-            .then_ignore(just(Token::DoubleColon))
+        // A path of the root alone is valid, as in `crate::item`.
+        let path = root
             .then(
                 Identifier::parser()
-                    .then_ignore(just(Token::DoubleColon))
+                    .then_ignore(double_colon)
                     .repeated()
                     .collect::<Vec<_>>(),
             )
-            .map(|(first, mut rest)| {
-                let mut path = vec![first];
-                path.append(&mut rest);
-                path
-            });
+            .map(|(root, segments)| UsePath::new(root, segments));
 
         let aliased_item =
             SymbolName::parser().then(just(Token::As).ignore_then(SymbolName::parser()).or_not());
@@ -234,9 +237,7 @@ impl Module {
             .or_not()
             .map(Option::unwrap_or_default);
 
-        let name = ModuleName::parser().map_with(|name, e| (name, e.span()));
-
-        let items = item_parser
+        let inline = item_parser
             .repeated()
             .collect::<Vec<_>>()
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
@@ -249,27 +250,32 @@ impl Module {
                 ],
                 |_| Vec::new(),
             )))
-            .map(Arc::from);
+            .map(|items| ModuleBody::Inline(Arc::from(items)));
+
+        let file = just(Token::Semi).to(ModuleBody::File);
 
         visibility
-            .then(just(Token::Mod).ignore_then(name).then(items))
-            .map_with(|(visibility, (name, items)), e| Self {
+            .then(
+                just(Token::Mod)
+                    .ignore_then(ModuleName::parser())
+                    .then(choice((file, inline))),
+            )
+            .map_with(|(visibility, (name, body)), e| Self {
                 visibility,
-                name: name.0,
-                items,
+                name,
+                body,
                 span: e.span(),
             })
             .validate(|module, _, emit| {
-                // TODO: Enums may only be declared at the top level of a file (done so to reduce scope of the PR).
                 // The bare name is the enum's identity in the ABI, and a module path would obscure it.
                 // Direct children suffice. Nested modules validate their own items.
-                for item in module.items.iter() {
+                for item in module.items() {
                     if let Item::EnumDeclaration(decl) = item {
                         emit.emit(
                             Error::Grammar {
                                 msg: format!(
                                     "enum `{}` is declared inside `mod {}`; enums may \
-                                     only be declared at the top level of a file",
+                                     only be declared at the top level of the crate root file",
                                     decl.name(),
                                     module.name
                                 ),

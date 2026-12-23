@@ -139,37 +139,30 @@ fn malformed_construct_containing_enum_keyword_reports_errors() {
 }
 
 #[test]
-fn test_gated_syntax_is_rejected_without_features() {
-    // Real `use`/`mod` syntax: rejected under none() (naming the feature + a
-    // -Z hint), accepted under all(). Delete when `imports` stabilizes.
-    for input in [
-        "use crate::foo::bar;\nfn main() { }",
-        "mod inner { }\nfn main() { }",
-    ] {
-        let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-        assert!(
-            rejected,
-            "gated syntax must be rejected without features (if this feature was \
-                 just stabilized, delete this test):\n{input}"
-        );
-        assert!(
-            error.contains("imports") && error.contains("-Z"),
-            "rejection should name the feature and suggest -Z, got:\n{error}"
-        );
-
-        let (rejected, error) = parse_with(input, &UnstableFeatures::all());
-        assert!(
-            !rejected,
-            "the same syntax must parse with all features enabled:\n{error}"
-        );
-    }
+fn inline_modules_check_unstable_features() {
+    let check = |parse: fn(&str, &UnstableFeatures) -> (bool, String)| {
+        for (input, flag) in [
+            ("mod a { fn f() -> E { E::A } }", "-Z enums"),
+            (
+                "mod a { fn f() -> u256 { raw_hash::<(u8,)>((1,)) } }",
+                "-Z raw_hash",
+            ),
+        ] {
+            let (rejected, error) = parse(input, &UnstableFeatures::none());
+            assert!(rejected && error.contains(flag), "{input}: {error}");
+            let (rejected, error) = parse(input, &UnstableFeatures::all());
+            assert!(!rejected, "{input}: {error}");
+        }
+    };
+    check(parse_with);
+    #[cfg(feature = "fmt")]
+    check(super::lossless::parse_with);
 }
 
 #[test]
-fn test_type_heavy_program_needs_no_features() {
-    // Types are traversed by `RequireFeature` but not gated, so a type-heavy,
-    // import-free program must parse with no features (no false-positive gates).
-    let input = r#"type Alias = u32;
+fn types_and_imports_need_no_features() {
+    let input = r#"mod types { pub type Alias = u32; pub mod inner; }
+use self::types::Alias;
 fn pick(e: Either<u32, u32>) -> u32 {
     match e {
         Left(a: u32) => a,
@@ -182,20 +175,15 @@ fn main() {
     assert!(jet::eq_32(chosen, chosen));
 }
 "#;
-    // `parse_from_str_with_errors` returns `Some` only when no errors were
-    // collected, so a non-rejection already proves there were no gate errors.
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-    assert!(
-        !rejected,
-        "type-heavy but import-free program should parse with no features:\n{error}"
-    );
+    assert!(!rejected, "{error}");
 }
 
 #[test]
 fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
     // The gate check skips error-recovered ASTs, so a program with
     // both a syntax error and gated syntax reports only the syntax error.
-    let input = "use crate::foo;\nfn main( {";
+    let input = "enum E { A }\nfn main( {";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
 
     assert!(rejected, "broken program must be rejected");
@@ -207,10 +195,9 @@ fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
 
 #[test]
 fn test_lexer_error_does_not_produce_spurious_feature_gate_error() {
-    // Lexer-side companion to the case above: the stray `@` lexes with an
-    // error but recovers a cleanly-parsing `use` AST, and a program that
-    // didn't lex cleanly skips the gate check — so no spurious `-Z` hint.
-    let input = "use crate@::foo;\nfn main() { }";
+    // The lexer skips `@`, leaving a valid enum. The lexer error must still
+    // prevent a feature check.
+    let input = "enum E@ { A }\nfn main() { }";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
 
     assert!(rejected, "program with a lexer error must be rejected");
@@ -305,4 +292,49 @@ fn test_enum_declaration_reserved_name() {
             "error should say the name is reserved: {error}"
         );
     }
+}
+
+#[test]
+fn reserved_prefixes_round_trip_as_paths() {
+    for name in ["jet", "witness", "param"] {
+        let source = format!(
+            "use {name} ::x;\nuse self::{name} ::inner::{name} ::x;\nuse self::{name}::{{x, y}};\n\
+             fn main() {{ let x: E = {name} ::A; match x {{ {name} ::A => (), {name} ::B => (), }} }}"
+        );
+        let program = Program::parse_from_str(&source).unwrap();
+        let printed = program.to_string();
+        assert_eq!(
+            Program::parse_from_str(&printed).unwrap(),
+            program,
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn relative_use_paths_round_trip_and_reject_misplaced_keywords() {
+    let source = "use self::a::f;\nuse super::g as h;\npub use super::super::b::{x, y};\n\
+                  use self::jet ::f;\nuse self::witness ::param ::g;\nuse jet ::h;\n";
+    assert_eq!(Program::parse_from_str(source).unwrap().to_string(), source);
+    let bad = "use crate::self::f;\nuse crate::super::f;\nuse a::super::f;\n\
+               use self::super::f;\nuse super::self::f;\nuse self::self::f;\n\
+               use crate::a::self;\nuse crate::a::f as super;\nuse self;\nuse super;";
+    for invalid in bad.lines() {
+        assert!(Program::parse_from_str(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn module_declarations_round_trip() {
+    let source = "mod a;\npub mod b;\nmod c {\n    pub mod d;\n}\n";
+    let program = Program::parse_from_str(source).unwrap();
+    assert_eq!(program.to_string(), source);
+    let Item::Module(m) = &program.items()[0] else {
+        panic!("expected a module");
+    };
+    assert_eq!(
+        (m.body(), m.items().is_empty()),
+        (&parse::ModuleBody::File, true)
+    );
+    assert!(Program::parse_from_str("mod a fn main() {}").is_err());
 }

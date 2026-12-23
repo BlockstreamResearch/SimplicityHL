@@ -8,7 +8,7 @@ use crate::types::{ResolvedType, TypeConstructible, TypeDeconstructible};
 use crate::value::{UIntValue, Value};
 
 use super::super::recovery::Failure;
-use super::super::scope::Scope;
+use super::super::scope::{ProgramInputs, Scope};
 use super::super::{
     Call, EnumConstruction, EnumMatch, Expression, ExpressionInner, Match, SingleExpression,
     SingleExpressionInner, Statement,
@@ -35,12 +35,14 @@ impl Expression {
 
         // Value files carry no scope, so enum constructions may name the
         // enum by its declared name here — and only here.
-        let mut empty_scope = Scope::for_value_parsing();
+        let mut inputs = ProgramInputs::default();
+        let mut diagnostics = Vec::new();
+        let mut empty_scope = Scope::for_value_parsing(&mut inputs, &mut diagnostics);
         let expression = Self::analyze(from, ty, &mut empty_scope)
             .map_err(|failure| empty_scope.report(failure));
 
         // Value parsing has no diagnostic manager: return the first error analysis found.
-        match empty_scope.into_diagnostics().into_iter().next() {
+        match diagnostics.into_iter().next() {
             Some(error) => Err(error),
             // This cannot panic: a failed analysis always leaves an error,
             // because types with `!` were rejected above.
@@ -65,9 +67,8 @@ impl AbstractSyntaxTree for Expression {
             parse::ExpressionInner::Block(statements, expression) => {
                 let (ast_statements, ast_expression) =
                     scope.in_block(|scope| -> Result<_, Failure> {
-                        let ast_statements = scope.analyze_all(statements.iter(), |s, scope| {
-                            Statement::analyze(s, &ResolvedType::unit(), scope)
-                        });
+                        let ast_statements =
+                            scope.analyze_all(statements.iter(), Statement::analyze);
                         let ast_expression = match expression {
                             Some(expression) => Expression::analyze(expression, ty, scope)
                                 .map(Arc::new)

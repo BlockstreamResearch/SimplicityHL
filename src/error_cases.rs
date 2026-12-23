@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! // error: ExpressionTypeMismatch
-//! // flags: enums imports
+//! // flags: enums raw_hash
 //! ```
 //!
 //! A case may have `<name>.args` and `<name>.wit` files next to it. A missing
@@ -74,16 +74,19 @@ coverage! {
     RedefinedItem => Tested,
     UnresolvedItem => Tested,
     PrivateItem => Tested,
+    PrivateItemReexported => Tested,
     MissingCrateKeyword => Tested,
+    SuperAboveCrateRoot => Tested,
     MainNoInputs => Tested,
     MainNoOutput => Tested,
     MainRequired => Tested,
-    MainOutOfEntryFile => Untestable("only its message is used, inside a CannotParse error"),
+    MainOutOfEntryFile => Tested,
     MainCannotBePublic => Tested,
     MainCannotBeAlias => Tested,
     ParameterRedefined => Tested,
     FunctionRedefined => Tested,
     FunctionUndefined => Tested,
+    RecursiveFunction => Tested,
     InvalidNumberOfArguments => Tested,
     FunctionNotFoldable => Tested,
     FunctionNotLoopable => Tested,
@@ -95,6 +98,7 @@ coverage! {
     RedefinedAlias => Tested,
     RedefinedAliasAsBuiltin => Tested,
     UndefinedAlias => Tested,
+    RecursiveAlias => Tested,
     DuplicateAlias => Untestable("never constructed"),
     VariableReuseInPattern => Tested,
     TuplePatternLengthMismatch => Tested,
@@ -105,7 +109,15 @@ coverage! {
     WitnessOutsideMain => Tested,
     ModuleRedefined => Tested,
     ModuleNotFound => Tested,
+    NotAModule => Tested,
     ModuleIsPrivate => Tested,
+    ModuleFileNotLoaded => Tested,
+    ModuleFileNotFound => Elsewhere("driver/module_files.rs: missing_ambiguous_and_read_errors"),
+    ModuleFileAmbiguous => Elsewhere("driver/module_files.rs: missing_ambiguous_and_read_errors"),
+    ModuleFileOutsideCrate => Elsewhere("driver/module_files.rs: links_and_directory_permissions"),
+    ModuleFileLoadedTwice => Elsewhere("driver/module_files.rs: duplicate_files_and_module_declarations"),
+    ModuleFileReadFailed => Elsewhere("driver/module_files.rs: missing_ambiguous_and_read_errors"),
+    ImportCycle => Tested,
     ArgumentMissing => Tested,
     ArgumentTypeMismatch => Tested,
     RawHashUnsupportedType => Tested,

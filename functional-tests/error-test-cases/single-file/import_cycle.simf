@@ -1,0 +1,8 @@
+// error: ImportCycle
+mod a {
+    pub use crate::b::f;
+}
+mod b {
+    pub use crate::a::f;
+}
+fn main() {}

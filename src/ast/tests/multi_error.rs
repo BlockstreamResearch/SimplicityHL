@@ -1,4 +1,4 @@
-use crate::test_utils::assert_errors;
+use crate::test_utils::{analysis_errors, assert_errors};
 
 #[test]
 fn tuple_elements() {
@@ -144,6 +144,36 @@ fn enum_payload_types() {
 }
 
 #[test]
+fn statement_position_requires_a_unit_expression() {
+    assert_errors(
+        "fn helper() -> u32 { 0 }
+         fn main() {
+             let value: u32 = {
+                 let x: u32 = helper();
+                 helper();
+                 x
+             };
+         }",
+        &["Expected expression of type `()`, found type `u32`"],
+    );
+}
+
+#[test]
+fn errors_after_a_failed_expression_statement() {
+    assert_errors(
+        "fn helper() -> u32 { 0 }
+         fn main() {
+             let _: u32 = { helper(); missing; true };
+         }",
+        &[
+            "Expected expression of type `()`, found type `u32`",
+            "Variable `missing` is not defined",
+            "Expected expression of type `u32`, found type `bool`",
+        ],
+    );
+}
+
+#[test]
 fn failed_check_does_not_stop_the_next_statement() {
     assert_errors(
         "fn main() {
@@ -222,10 +252,56 @@ fn broken_main_does_not_stop_the_next_item() {
 }
 
 #[test]
+fn failed_bodies_share_parameters_but_isolate_locals_and_witness_access() {
+    assert_errors(
+        "fn main() { let x: u8 = 1; missing }
+         fn helper() { let x: u8 = x; let _: u8 = witness::W; }",
+        &[
+            "Variable `missing` is not defined",
+            "Variable `x` is not defined",
+            "Witness expressions are not allowed outside the `main` function",
+        ],
+    );
+    assert_errors(
+        "fn helper() { let _: u8 = param::X; missing }
+         fn main() { let _: bool = param::X; }",
+        &[
+            "Variable `missing` is not defined",
+            "Expected expression of type `u8`, found type `bool`",
+        ],
+    );
+}
+
+#[test]
+fn broken_enum_does_not_stop_the_next_item() {
+    assert_errors(
+        "enum E {}
+            fn g() -> u32 { y }
+            fn main() {}",
+        &[
+            "Grammar error: enum 'E' must have at least one variant",
+            "Variable `y` is not defined",
+        ],
+    );
+}
+
+#[test]
 fn missing_main_is_reported_with_other_errors() {
     assert_errors(
         "fn f() -> u32 { x }",
         &["Main function is required", "Variable `x` is not defined"],
+    );
+}
+
+#[test]
+fn only_root_main_counts_even_when_its_body_fails() {
+    assert_errors(
+        "fn main() { missing } mod m { fn main() {} } fn main() {}",
+        &[
+            "Variable `missing` is not defined",
+            "The 'main' function must be defined in the entry point file",
+            "Function `main` was defined multiple times",
+        ],
     );
 }
 
@@ -235,6 +311,8 @@ fn broken_main_in_module_does_not_stop_the_next_item() {
         "mod entry { fn main() { let x: u32 = missing; } }
             fn later() -> u32 { later_missing }",
         &[
+            "Main function is required",
+            "The 'main' function must be defined in the entry point file",
             "Variable `missing` is not defined",
             "Variable `later_missing` is not defined",
         ],
@@ -245,12 +323,15 @@ fn broken_main_in_module_does_not_stop_the_next_item() {
 fn broken_main_in_nested_module_does_not_stop_the_next_item() {
     assert_errors(
         "mod outer {
-                mod inner { fn main() { let x: u32 = missing; } }
+                mod inner { fn main() { let x: u32 = missing; let _: u8 = witness::W; } }
                 fn sibling() -> u32 { sibling_missing }
             }
             fn later() -> u32 { later_missing }",
         &[
+            "Main function is required",
+            "The 'main' function must be defined in the entry point file",
             "Variable `missing` is not defined",
+            "Witness expressions are not allowed outside the `main` function",
             "Variable `sibling_missing` is not defined",
             "Variable `later_missing` is not defined",
         ],
@@ -489,5 +570,235 @@ fn broken_let_still_defines_its_variables() {
             "Variable `y` is not defined",
             "Expected expression of type `bool`, found type `u32`",
         ],
+    );
+}
+
+#[test]
+fn failed_imports_and_duplicates_recover_without_cascading() {
+    for &(source, expected) in &[
+        (
+            "mod m { pub fn f() -> u32 { 1 } fn s() -> u32 { 1 } type H = u32; }
+             use crate::m::{f, Missing, s, H}; use crate::nowhere::{g as k, Bad};
+             mod n { use crate::k as j; pub fn call() { j(); } }
+             fn h() -> u32 { x }
+             fn main() {
+                 let a: u32 = f(); let _: (Missing, H) = (1, s()); k();
+                 let _: u32 = array_fold::<k, 2>([1, 2], 0);
+                 let _: Either<u32, u32> = for_while::<k>(0, ());
+                 let _: u32 = <Bad>::into(1); let _: bool = is_none::<Bad>(None);
+                 let _: bool = a;
+             }",
+            &[
+                "Item `Missing` could not be found",
+                "Item `s` is private",
+                "Item `H` is private",
+                "Module `nowhere` not found",
+                "Variable `x` is not defined",
+                "Expected expression of type `bool`, found type `u32`",
+            ][..],
+        ),
+        (
+            "fn g() -> u8 { false } fn f() -> u32 { 1 } fn f() -> u32 { 2 }
+             fn main() { let a: u32 = f(); let _: bool = a; }",
+            &[
+                "Expected expression of type `u8`, found type `bool`",
+                "Function `f` was defined multiple times",
+                "Expected expression of type `bool`, found type `u32`",
+            ],
+        ),
+        (
+            "mod m {} type m = u8; fn main() { let _: m = 1; m(); }",
+            &[
+                "Item `m` was defined multiple times",
+                "Function `m` was called but not defined",
+            ],
+        ),
+        (
+            "mod m { type x = u8; fn y() {} } mod outer { mod secret { type z = u8; } }
+             use crate::m::{x, y}; use crate::outer::secret::z;
+             fn main() { x(); let _: y = 1; z(); }",
+            &[
+                "Item `x` is private",
+                "Item `y` is private",
+                "Module `secret` is private",
+                "Function `x` was called but not defined",
+                "Type alias `y` is not defined",
+                "Function `z` was called but not defined",
+            ],
+        ),
+        (
+            "mod m { fn s() {} type T = u8; } use crate::m::{s, T};
+             use crate::s as x; use crate::T as y;
+             fn main() { x(); let _: x = 1; let _: y = 1; y(); }",
+            &[
+                "Item `s` is private",
+                "Item `T` is private",
+                "Type alias `x` is not defined",
+                "Function `y` was called but not defined",
+            ],
+        ),
+        // An import bound in one namespace can still have failed in the other.
+        (
+            "mod a { pub fn x() {} pub use crate::missing::x; }
+             use crate::a::x; fn main() { x(); let _: x = 1; }",
+            &["Module `missing` not found"],
+        ),
+        (
+            "mod a { pub type x = u8; pub use crate::missing::x; }
+             use crate::a::x; fn main() { let _: x = 1; x(); }",
+            &["Module `missing` not found"],
+        ),
+        (
+            "mod other { fn x() {} } mod api { pub type x = u8; pub use crate::other::x; }
+             use crate::api::x; fn main() { let _: x = 0; x(); }",
+            &["Item `x` is private"],
+        ),
+        (
+            "mod other { type x = u8; } mod api { pub fn x() {} pub use crate::other::x; }
+             use crate::api::x; fn main() { x(); let _: x = 0; }",
+            &["Item `x` is private"],
+        ),
+        // A failed private import explains only uses that can see its name.
+        (
+            "mod a { pub type x = u8; use crate::gone::x; }
+             use crate::a::x; fn main() { x(); }",
+            &[
+                "Module `gone` not found",
+                "Function `x` was called but not defined",
+            ],
+        ),
+        (
+            "mod a { pub type x = u8; use crate::gone::x;
+                 mod b { use crate::a::x; fn f() { x(); } }
+                 mod c { pub use crate::a::x; fn f() { x(); } } }
+             fn main() {}",
+            &[
+                "Module `gone` not found",
+                "Function `x` was called but not defined",
+            ],
+        ),
+        // A name denied in one namespace can still have failed in the other.
+        (
+            "mod a { type x = u8; pub use crate::gone::x; }
+             use crate::a::x; fn main() { x(); }",
+            &["Module `gone` not found", "Item `x` is private"],
+        ),
+        (
+            "mod a { fn x() {} pub use crate::gone::x; }
+             use crate::a::x; fn main() { let _: x = 0; }",
+            &["Module `gone` not found", "Item `x` is private"],
+        ),
+        (
+            "mod outer { mod a { pub type x = u8; pub use crate::gone::x; } }
+             use crate::outer::a::x; fn main() { x(); }",
+            &["Module `gone` not found", "Module `a` is private"],
+        ),
+        (
+            "mod a { type x = u8; } use crate::a::x; fn main() { x(); }",
+            &[
+                "Item `x` is private",
+                "Function `x` was called but not defined",
+            ],
+        ),
+    ] {
+        assert_errors(source, expected);
+    }
+}
+
+#[test]
+fn privacy_denied_imports_recover_locally_without_leaking() {
+    for &(source, expected) in &[
+        (
+            "mod m {
+                 type Secret = u16; fn secret() -> u16 { 1 }
+                 mod inner { pub type Word = u8; }
+                 pub mod child { pub use crate::m::Secret; fn c() { let s: Secret = 1; let _: bool = s; } }
+             }
+             use crate::m::{Secret, secret}; use crate::m::inner::Word;
+             fn main() { let s: Secret = secret(); let w: Word = 2; let _: bool = s; let _: bool = w; }",
+            &[
+                "Item `Secret` is private and cannot be re-exported with `pub use`",
+                "Expected expression of type `bool`, found type `u16`",
+                "Item `Secret` is private",
+                "Item `secret` is private",
+                "Module `inner` is private",
+                "Expected expression of type `bool`, found type `u16`",
+                "Expected expression of type `bool`, found type `u8`",
+            ][..],
+        ),
+        (
+            "mod m { type Secret = u16; mod inner { pub fn f() {} } }
+             mod n { pub use crate::m::Secret; use crate::m::inner as i; fn c() { let s: Secret = 1; let _: bool = s; } }
+             mod o { pub use crate::n::Secret; use crate::n::i::f; }
+             use crate::o::Secret; fn main() { let s: Secret = 1; let _: bool = s; }",
+            &[
+                "Item `Secret` is private",
+                "Item `inner` is private",
+                "Expected expression of type `bool`, found type `u16`",
+                "Module `i` not found",
+            ],
+        ),
+        (
+            "mod a { fn x() {} pub type x = u8; } use crate::a::x; fn main() { x(); }",
+            &["Function `x` was called but not defined"],
+        ),
+    ] {
+        assert_errors(source, expected);
+    }
+
+    // Order-independent isolation between denied imports, and denied type vs denied module.
+    for &(a, b, main, expected) in &[
+        (
+            "mod m { type S = u16; } mod outer { mod n { pub use crate::m::S; } }",
+            "use crate::outer::n::S;",
+            "fn main() { let s: S = 1; let _: bool = s; }",
+            &["Item `S` is private", "Module `n` is private"][..],
+        ),
+        (
+            "mod a { mod x {} } mod b { type x = u16; } use crate::a::x;",
+            "use crate::b::x;",
+            "fn main() { let v: x = 1; let _: bool = v; }",
+            &[
+                "Expected expression of type `bool`, found type `u16`",
+                "Item `x` is private",
+                "Item `x` is private",
+            ],
+        ),
+    ] {
+        for source in [format!("{a}\n{b}\n{main}"), format!("{b}\n{a}\n{main}")] {
+            let mut errors = analysis_errors(&source);
+            errors.sort();
+            assert_eq!(errors, expected, "{source}");
+        }
+    }
+}
+
+#[test]
+fn module_file_not_loaded_silences_downstream_uses() {
+    let not_loaded = |name| {
+        format!(
+            "Module `{name}` is declared as a file (`mod {name};`), but this program is compiled \
+             from a single source string. Write the module inline with `mod {name} {{ ... }}`, \
+             or compile the file with `simc`"
+        )
+    };
+    assert_errors(
+        "mod math; use crate::math::add; use crate::math::inner::{sub, Word};
+         fn main() { let _: Word = add(); sub(); let _: bool = 1; }",
+        &[
+            &not_loaded("math"),
+            "Expected expression of type `bool`; found something else",
+        ],
+    );
+    // Partially bound re-exports still suppress the unbound namespace from an unloaded module.
+    assert_errors(
+        "mod lost; mod api { pub type x = u8; pub use super::lost::x; }
+         use self::api::x; fn main() { let _: x = 0; x(); }",
+        &[&not_loaded("lost")],
+    );
+    assert_errors(
+        "mod lost; mod api { pub fn x() {} pub use super::lost::x; }
+         use self::api::x; fn main() { x(); let _: x = 0; }",
+        &[&not_loaded("lost")],
     );
 }

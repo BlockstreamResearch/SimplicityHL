@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chumsky::error::Error as ChumskyError;
@@ -17,7 +18,7 @@ use ariadne::{Cache, Color, Config, Label as AriadneLabel, Report, ReportKind, S
 
 use itertools::Itertools;
 
-use crate::driver::{SourceMap, CRATE_STR, MAIN_MODULE};
+use crate::driver::{SourceMap, CRATE_STR, MAIN_MODULE, SELF_STR, SUPER_STR};
 use crate::lexer::Token;
 use crate::parse::MatchPattern;
 use crate::str::{AliasName, FunctionName, Identifier, JetName, ModuleName};
@@ -823,7 +824,11 @@ pub enum Error {
     PrivateItem {
         name: String,
     },
+    PrivateItemReexported {
+        name: String,
+    },
     MissingCrateKeyword,
+    SuperAboveCrateRoot,
     MainNoInputs,
     MainNoOutput,
     MainRequired,
@@ -837,6 +842,9 @@ pub enum Error {
         name: FunctionName,
     },
     FunctionUndefined {
+        name: FunctionName,
+    },
+    RecursiveFunction {
         name: FunctionName,
     },
     InvalidNumberOfArguments {
@@ -872,6 +880,9 @@ pub enum Error {
     UndefinedAlias {
         name: AliasName,
     },
+    RecursiveAlias {
+        name: AliasName,
+    },
     DuplicateAlias {
         name: String,
     },
@@ -903,8 +914,41 @@ pub enum Error {
     ModuleNotFound {
         name: ModuleName,
     },
+    NotAModule {
+        name: ModuleName,
+    },
     ModuleIsPrivate {
         name: ModuleName,
+    },
+    ModuleFileNotLoaded {
+        name: ModuleName,
+    },
+    ModuleFileNotFound {
+        name: ModuleName,
+        /// The two candidate file paths for the module.
+        file: PathBuf,
+        mod_file: PathBuf,
+    },
+    ModuleFileAmbiguous {
+        name: ModuleName,
+        file: PathBuf,
+        mod_file: PathBuf,
+    },
+    ModuleFileOutsideCrate {
+        path: PathBuf,
+        crate_dir: PathBuf,
+    },
+    ModuleFileLoadedTwice {
+        path: PathBuf,
+    },
+    ModuleFileReadFailed {
+        path: PathBuf,
+        reason: String,
+    },
+    ImportCycle {
+        /// The names along the cycle, as `crate::a::f`.
+        /// Each can only be bound by an import of the next one, and the last repeats the first.
+        names: Vec<String>,
     },
     ArgumentMissing {
         name: TemplateProgramWitness,
@@ -1001,7 +1045,11 @@ impl fmt::Display for Error {
             ),
             Error::MissingCrateKeyword => write!(
                 f,
-                "Imports must begin with `{CRATE_STR}`",
+                "Imports must begin with `{CRATE_STR}`, `{SELF_STR}` or `{SUPER_STR}`",
+            ),
+            Error::SuperAboveCrateRoot => write!(
+                f,
+                "`{SUPER_STR}` cannot go above the crate root",
             ),
             Error::MainNoInputs => write!(
                 f,
@@ -1039,6 +1087,10 @@ impl fmt::Display for Error {
                 f,
                 "Function `{name}` was called but not defined"
             ),
+            Error::RecursiveFunction { name } => write!(
+                f,
+                "Function `{name}` calls itself, directly or through other functions, which Simplicity cannot express"
+            ),
             Error::RedefinedItem { name } => write!(
                 f,
                 "Item `{name}` was defined multiple times"
@@ -1050,6 +1102,10 @@ impl fmt::Display for Error {
             Error::PrivateItem { name } => write!(
                 f,
                 "Item `{name}` is private"
+            ),
+            Error::PrivateItemReexported { name } => write!(
+                f,
+                "Item `{name}` is private and cannot be re-exported with `pub use`"
             ),
             Error::InvalidNumberOfArguments { expected, found } => write!(
                 f,
@@ -1095,6 +1151,10 @@ impl fmt::Display for Error {
                 f,
                 "Type alias `{name}` is not defined"
             ),
+            Error::RecursiveAlias { name } => write!(
+                f,
+                "Type alias `{name}` is defined in terms of itself"
+            ),
             Error::DuplicateAlias { name } => write!(
                 f,
                 "The alias `{name}` was defined multiple times"
@@ -1135,9 +1195,42 @@ impl fmt::Display for Error {
                 f,
                 "Module `{name}` not found"
             ),
+            Error::NotAModule { name } => write!(
+                f,
+                "`{name}` is a type, not a module"
+            ),
             Error::ModuleIsPrivate { name } => write!(
                 f,
                 "Module `{name}` is private",
+            ),
+            Error::ModuleFileNotLoaded { name } => write!(
+                f,
+                "Module `{name}` is declared as a file (`mod {name};`), but this program is compiled from a single source string. Write the module inline with `mod {name} {{ ... }}`, or compile the file with `simc`",
+            ),
+            Error::ModuleFileNotFound { name, file, mod_file } => write!(
+                f,
+                "File for module `{name}` not found: expected `{}` or `{}`", file.display(), mod_file.display(),
+            ),
+            Error::ModuleFileAmbiguous { name, file, mod_file } => write!(
+                f,
+                "Module `{name}` has two files, `{}` and `{}`; remove one of them", file.display(), mod_file.display(),
+            ),
+            Error::ModuleFileOutsideCrate { path, crate_dir } => write!(
+                f,
+                "Module file `{}` resolves outside the crate directory `{}`", path.display(), crate_dir.display(),
+            ),
+            Error::ModuleFileLoadedTwice { path } => write!(
+                f,
+                "File `{}` is already part of the crate; a file can be loaded only once", path.display(),
+            ),
+            Error::ModuleFileReadFailed { path, reason } => write!(
+                f,
+                "Failed to read module file `{}`: {reason}", path.display(),
+            ),
+            Error::ImportCycle { names } => write!(
+                f,
+                "Imports depend on each other in a cycle: {}",
+                names.iter().map(|name| format!("`{name}`")).join(" -> "),
             ),
             Error::ArgumentMissing { name } => write!(
                 f,

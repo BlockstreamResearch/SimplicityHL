@@ -18,35 +18,37 @@ trait AbstractSyntaxTree: Sized {
     /// and convert it into a component of the abstract syntax tree.
     ///
     /// Check if the analyzed expression is of the expected type.
-    /// Statements return no values so their expected type is always unit.
     fn analyze(from: &Self::From, ty: &ResolvedType, scope: &mut Scope) -> Result<Self, Failure>;
 }
 
 #[cfg(test)]
 mod span_tests {
-    use crate::ast::{
-        ElementsJetHinter, ExpressionInner, Function, Program, SingleExpressionInner,
-    };
+    use crate::ast::{ElementsJetHinter, ExpressionInner, Program, SingleExpressionInner};
     use crate::error::DiagnosticManager;
     use crate::parse::{self, ParseFromStr};
-    use crate::types::TypeConstructible;
-
-    use super::*;
 
     #[test]
     fn analyzed_custom_function_preserves_declaration_and_parameter_spans() {
-        let source = "fn helper(value: u8) -> u8 { value }";
-        let parsed = parse::Function::parse_from_str(source).expect("function parses");
-        let mut scope = Scope::new(Box::new(ElementsJetHinter));
+        use crate::ast::{CallName, ExprTree};
+        use miniscript::iter::TreeLike;
 
-        Function::analyze(&parsed, &ResolvedType::unit(), &mut scope).expect("function analyzes");
-        let function = scope
-            .get_function(parsed.name())
-            .expect("function is registered in scope");
+        let decl = "fn helper(value: u8) -> u8 { value }";
+        let source = format!("{decl} fn main() {{ let _: u8 = helper(1); }}");
+        let parsed = parse::Program::parse_from_str(&source).unwrap();
+        let mut errors = DiagnosticManager::new();
+        let program = Program::analyze(&parsed, Box::new(ElementsJetHinter), &mut errors).unwrap();
+        let mut nodes = ExprTree::Expression(program.main()).pre_order_iter();
+        let call = nodes.find_map(|node| match node {
+            ExprTree::Call(call) => Some(call.name()),
+            _ => None,
+        });
+        let Some(CallName::Custom(function)) = call else {
+            panic!("expected a call to helper");
+        };
 
-        assert_eq!(function.span().to_slice(source), Some(source));
+        assert_eq!(function.span().to_slice(&source), Some(decl));
         assert_eq!(
-            function.params()[0].span().to_slice(source),
+            function.params()[0].span().to_slice(&source),
             Some("value: u8")
         );
     }

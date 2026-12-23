@@ -13,6 +13,7 @@ use miniscript::iter::{Tree, TreeLike};
 
 use crate::compile::RawHashJets;
 use crate::debug::{CallTracker, DebugSymbols};
+use crate::driver::SourceMap;
 use crate::error::Span;
 use crate::impl_eq_hash;
 use crate::jet::JetHL;
@@ -60,6 +61,11 @@ impl Program {
     /// Access the debug symbols of the program.
     pub fn debug_symbols(&self, file: &str) -> DebugSymbols {
         self.call_tracker.with_file(file)
+    }
+
+    /// Access the debug symbols of the program, resolving each tracked call from its own file.
+    pub fn debug_symbols_from_sources(&self, sources: &SourceMap) -> DebugSymbols {
+        self.call_tracker.with_sources(sources)
     }
 
     /// Access the tracker of function calls.

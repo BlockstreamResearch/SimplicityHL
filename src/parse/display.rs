@@ -3,10 +3,14 @@ use std::fmt;
 use either::Either;
 use miniscript::iter::TreeLike;
 
+use crate::driver::{CRATE_STR, SELF_STR, SUPER_STR};
+use crate::str::{path_separator, Identifier};
+
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumMatch, EnumMatchArm, ExprTree, Expression,
-    Function, FunctionParam, Item, Match, MatchPattern, Module, Program, SingleExpression,
-    SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, Visibility,
+    Function, FunctionParam, Item, Match, MatchPattern, Module, ModuleBody, PathRoot, Program,
+    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, UsePath,
+    Visibility,
 };
 
 impl fmt::Display for EnumDeclaration {
@@ -30,10 +34,21 @@ impl fmt::Display for EnumDeclaration {
     }
 }
 
+fn fmt_variant(
+    f: &mut fmt::Formatter<'_>,
+    path: &[Identifier],
+    variant: &Identifier,
+) -> fmt::Result {
+    for segment in path {
+        write!(f, "{segment}{}", path_separator(segment.as_str()))?;
+    }
+    write!(f, "{variant}")
+}
+
 /// Displays the arm's head (`Enum::Variant(bindings..)`), without the body.
 impl fmt::Display for EnumMatchArm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}::{}", self.enum_path_string(), self.variant)?;
+        fmt_variant(f, self.enum_path(), self.variant())?;
 
         if self.bindings.is_empty() {
             return Ok(());
@@ -116,22 +131,54 @@ impl fmt::Display for FunctionParam {
     }
 }
 
+impl fmt::Display for PathRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PathRoot::Crate => write!(f, "{CRATE_STR}"),
+            PathRoot::Current => write!(f, "{SELF_STR}"),
+            PathRoot::Super(levels) => {
+                write!(f, "{SUPER_STR}")?;
+                for _ in 1..levels.get() {
+                    write!(f, "::{SUPER_STR}")?;
+                }
+                Ok(())
+            }
+            PathRoot::Other(name) => write!(f, "{name}"),
+        }
+    }
+}
+
+impl UsePath {
+    fn fmt_with_items(&self, f: &mut fmt::Formatter<'_>, items: Option<&UseItems>) -> fmt::Result {
+        write!(f, "{}", self.root())?;
+        let mut sep = match self.root() {
+            PathRoot::Other(name) => path_separator(name.as_str()),
+            _ => "::",
+        };
+        for segment in self.segments() {
+            write!(f, "{sep}{segment}")?;
+            sep = path_separator(segment.as_str());
+        }
+        match items {
+            Some(items @ UseItems::Single(_)) => write!(f, "{sep}{items}"),
+            // `{` cannot form a built-in token after `jet::`, `witness::`, or `param::`.
+            Some(items @ UseItems::List(_)) => write!(f, "::{items}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl fmt::Display for UsePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.fmt_with_items(f, None)
+    }
+}
+
 impl fmt::Display for UseDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = write!(f, "{}use ", self.visibility());
-
-        for (i, segment) in self.path.iter().enumerate() {
-            if i > 0 {
-                write!(f, "::")?;
-            }
-            write!(f, "{}", segment)?;
-        }
-
-        if !self.path.is_empty() {
-            write!(f, "::")?;
-        }
-
-        write!(f, "{};", self.items)
+        write!(f, "{}use ", self.visibility())?;
+        self.path().fmt_with_items(f, Some(self.items()))?;
+        f.write_str(";")
     }
 }
 
@@ -167,17 +214,24 @@ impl fmt::Display for UseItems {
 
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{}mod {} {{", self.visibility(), self.name())?;
+        match self.body() {
+            ModuleBody::File | ModuleBody::Failed => {
+                write!(f, "{}mod {};", self.visibility(), self.name())
+            }
+            ModuleBody::Inline(items) => {
+                writeln!(f, "{}mod {} {{", self.visibility(), self.name())?;
 
-        for item in self.items() {
-            let item_str = item.to_string();
+                for item in items.iter() {
+                    let item_str = item.to_string();
 
-            for line in item_str.lines() {
-                writeln!(f, "    {line}")?;
+                    for line in item_str.lines() {
+                        writeln!(f, "    {line}")?;
+                    }
+                }
+
+                write!(f, "}}")
             }
         }
-
-        write!(f, "}}")
     }
 }
 
@@ -287,12 +341,7 @@ impl fmt::Display for ExprTree<'_> {
                 Self::EnumConstruction(construction) => {
                     match data.n_children_yielded {
                         0 => {
-                            write!(
-                                f,
-                                "{}::{}",
-                                construction.enum_path_string(),
-                                construction.variant()
-                            )?;
+                            fmt_variant(f, construction.enum_path(), construction.variant())?;
                             if !construction.args().is_empty() {
                                 write!(f, "(")?;
                             }

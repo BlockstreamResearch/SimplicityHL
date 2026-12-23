@@ -5,6 +5,7 @@ use either::Either;
 use hashes::{sha256, HashEngine};
 use simplicity::{hashes, Cmr};
 
+use crate::driver::SourceMap;
 use crate::error::Span;
 use crate::types::ResolvedType;
 use crate::value::{StructuralValue, Value};
@@ -141,13 +142,22 @@ impl CallTracker {
         Cmr::from_byte_array(sha256::Hash::from_engine(engine).to_byte_array())
     }
 
-    /// Create debug symbols by attaching information from the source `file`.
-    pub fn with_file(&self, file: &str) -> DebugSymbols {
+    fn build_symbols<'a>(&self, file_for: impl Fn(usize) -> &'a str) -> DebugSymbols {
         let mut debug_symbols = DebugSymbols::default();
         for (span, (cmr, name)) in &self.map {
-            debug_symbols.insert(*span, *cmr, name.clone(), file);
+            debug_symbols.insert(*span, *cmr, name.clone(), file_for(span.file_id));
         }
         debug_symbols
+    }
+
+    /// Create debug symbols by attaching information from the source `file`.
+    pub fn with_file(&self, file: &str) -> DebugSymbols {
+        self.build_symbols(|_| file)
+    }
+
+    /// Create debug symbols by extracting each call's text from its own source file.
+    pub fn with_sources(&self, sources: &SourceMap) -> DebugSymbols {
+        self.build_symbols(|id| sources.entry(id).map_or("", |file| file.text()))
     }
 }
 
@@ -217,5 +227,40 @@ impl DebugValue {
     /// Access the runtime input value.
     pub fn value(&self) -> &Value {
         &self.value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::CanonSourceFile;
+    use crate::test_utils::{canon, TempWorkspace};
+    use crate::types::TypeConstructible;
+
+    #[test]
+    fn with_sources_extracts_text_from_each_calls_own_file() {
+        let workspace = TempWorkspace::new("debug_sources");
+        let file = |path, text: &str| {
+            CanonSourceFile::new(canon(&workspace.create_file(path, text)), Arc::from(text))
+        };
+        let (root, child) = ("dbg!(root_expr)", "dbg!(child_val)");
+        let mut sources = SourceMap::with_source(file("main.simf", root));
+        let child_id = sources.insert(file("child.simf", child));
+
+        let range = 0..root.len();
+        let debug_call = || TrackedCallName::Debug(ResolvedType::boolean());
+        let mut tracker = CallTracker::default();
+        let cases = [
+            (Span::new(0, range.clone()), debug_call(), "root_expr"),
+            (Span::new(child_id, range), debug_call(), "child_val"),
+        ];
+        for (span, name, _) in &cases {
+            tracker.track_call(*span, name.clone());
+        }
+        let symbols = tracker.with_sources(&sources);
+        for (span, _, expected) in cases {
+            let cmr = tracker.get_cmr(&span).unwrap();
+            assert_eq!(symbols.get(&cmr).unwrap().text(), expected);
+        }
     }
 }

@@ -1,0 +1,4 @@
+// error: ModuleFileNotLoaded
+mod math;
+use crate::math::add;
+fn main() {}

@@ -1,52 +1,44 @@
+//! The variables of the body that is being analyzed.
+
 use std::collections::HashMap;
 
 use crate::str::Identifier;
 use crate::types::ResolvedType;
 
-/// Variables of the function that is being analyzed.
+/// Variables in one block, with read-only access to its enclosing blocks.
 #[derive(Default)]
-pub(super) struct Locals {
-    /// Block-level variable scopes. Push on block enter, pop on block exit.
-    blocks: Vec<HashMap<Identifier, ResolvedType>>,
+pub(super) struct Locals<'a> {
+    variables: HashMap<Identifier, ResolvedType>,
+    parent: Option<&'a Locals<'a>>,
 }
 
-impl Locals {
-    /// Number of open blocks, zero outside a function.
-    pub(super) fn depth(&self) -> usize {
-        self.blocks.len()
+impl Locals<'_> {
+    pub(super) fn child(&self) -> Locals<'_> {
+        Locals {
+            variables: HashMap::new(),
+            parent: Some(self),
+        }
     }
 
-    /// Enter a new block inside the current function.
-    pub(super) fn enter_block(&mut self) {
-        self.blocks.push(HashMap::new());
-    }
-
-    /// Exit the current block inside the current function.
-    ///
-    /// ## Panics
-    ///
-    /// - No acive block to exit.
-    pub(super) fn exit_block(&mut self) {
-        self.blocks.pop().expect("No active block to exit");
-    }
-
-    /// Insert a variable into the current block.
-    ///
-    /// ## Panics
-    ///
-    /// - No active block.
     pub(super) fn insert(&mut self, identifier: Identifier, ty: ResolvedType) {
-        self.blocks
-            .last_mut()
-            .expect("Stack is empty")
-            .insert(identifier, ty);
+        self.variables.insert(identifier, ty);
     }
 
-    /// Get the type of the variable.
     pub(super) fn get(&self, identifier: &Identifier) -> Option<&ResolvedType> {
-        self.blocks
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(identifier))
+        std::iter::successors(Some(self), |frame| frame.parent)
+            .find_map(|frame| frame.variables.get(identifier))
     }
+}
+
+#[test]
+fn shadowing_is_local_to_a_block_and_its_children() {
+    use crate::types::TypeConstructible;
+
+    let x = Identifier::from_str_unchecked("x");
+    let mut outer = Locals::default();
+    outer.insert(x.clone(), ResolvedType::u8());
+    let mut inner = outer.child();
+    inner.insert(x.clone(), ResolvedType::boolean());
+    assert_eq!(inner.child().get(&x), Some(&ResolvedType::boolean()));
+    assert_eq!(outer.child().get(&x), Some(&ResolvedType::u8()));
 }

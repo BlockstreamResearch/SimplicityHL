@@ -1,22 +1,24 @@
 mod enums;
+mod imports;
+mod item_order;
 #[cfg(feature = "fmt")]
 mod literals;
 mod modules;
 mod multi_error;
 mod scope_resolution;
+mod values;
 
 use crate::ast::{ElementsJetHinter, Program};
 use crate::driver::tests::build_crate;
-use crate::TemplateAst;
+use crate::error::DiagnosticManager;
+use crate::{TemplateAst, UnstableFeatures};
+
+fn template(src: &str) -> Result<TemplateAst, DiagnosticManager> {
+    TemplateAst::new_with_unstable(src, &UnstableFeatures::all(), Box::new(ElementsJetHinter))
+}
 
 pub(super) fn analyze(src: &str) -> Result<(), String> {
-    TemplateAst::new_with_unstable(
-        src,
-        &crate::UnstableFeatures::all(),
-        Box::new(ElementsJetHinter::new()),
-    )
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    template(src).map(|_| ()).map_err(|e| e.to_string())
 }
 
 pub(super) fn analyze_multifile(files: Vec<(&str, &str)>) -> Result<(), String> {
@@ -31,8 +33,8 @@ pub(super) fn analyze_multifile(files: Vec<(&str, &str)>) -> Result<(), String> 
         Box::new(ElementsJetHinter),
         &mut diagnostics,
     ) {
-        Some(_) => Ok(()),
-        None => Err(diagnostics
+        Some(_) if !diagnostics.has_errors() => Ok(()),
+        _ => Err(diagnostics
             .diagnostics()
             .iter()
             .map(ToString::to_string)

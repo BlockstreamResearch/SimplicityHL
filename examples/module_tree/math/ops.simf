@@ -1,0 +1,4 @@
+pub fn double(x: u32) -> u32 {
+    let (_, res): (bool, u32) = jet::add_32(x, x);
+    res
+}

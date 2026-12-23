@@ -12,7 +12,6 @@ mod pipeline;
 mod tests;
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use either::Either;
@@ -43,6 +42,13 @@ pub struct Program {
 }
 
 impl Program {
+    pub(crate) fn new(items: Vec<Item>, span: Span) -> Self {
+        Self {
+            items: items.into(),
+            span,
+        }
+    }
+
     /// Access the items of the program.
     pub fn items(&self) -> &[Item] {
         &self.items
@@ -60,7 +66,7 @@ pub enum Item {
     TypeAlias(TypeAlias),
     /// A function.
     Function(Function),
-    /// An import declaration (e.g., `use math::add`) that brings another
+    /// An import declaration (e.g., `use crate::math::add`) that brings another
     /// [`Item`] into the current scope.
     Use(UseDecl),
     /// An enum declaration.
@@ -100,7 +106,7 @@ impl_require_feature!(Item {
         Ignored,
 });
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 pub enum Visibility {
     Public,
@@ -108,53 +114,81 @@ pub enum Visibility {
     Private,
 }
 
+/// Where a `use` path starts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PathRoot {
+    /// `crate`, the root of the crate.
+    Crate,
+    /// `self`, the current module.
+    Current,
+    /// `super`, repeated once for each enclosing module level.
+    Super(NonZeroUsize),
+    /// A first segment that is an identifier.
+    Other(Identifier),
+}
+
+/// The module that a `use` declaration imports from.
+/// It is a root and the modules below it.
+///
+/// # Example
+///
+/// ```text
+/// use crate::outer::inner::item;
+/// //  |___|  |__________|
+/// //  root   segments
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UsePath {
+    root: PathRoot,
+    segments: Vec<Identifier>,
+}
+
+impl UsePath {
+    pub(crate) fn new(root: PathRoot, segments: Vec<Identifier>) -> Self {
+        Self { root, segments }
+    }
+
+    /// Where the path starts.
+    pub fn root(&self) -> &PathRoot {
+        &self.root
+    }
+
+    /// The names after the root, without the imported items.
+    pub fn segments(&self) -> &[Identifier] {
+        &self.segments
+    }
+}
+
 /// Represents an import declaration in the Abstract Syntax Tree.
 ///
-/// This structure defines how items from other modules or files are brought into the
-/// current scope. Note that in this architecture, the first identifier in the path
-/// is always treated as an dependency root path name bound to a specific physical path.
+/// This structure defines how items from other modules are brought into the current scope.
 ///
 /// # Example
 /// ```text
-/// pub use std::collections::{HashMap, HashSet};
+/// pub use crate::math::{add, subtract};
 /// ```
 #[derive(Clone, Debug)]
 pub struct UseDecl {
     /// The visibility of the import (e.g., `pub use` vs `use`).
     visibility: Visibility,
 
-    /// The base path to the target file or module.
-    ///
-    /// The first element is always the registered dependency root path name for
-    /// the import path. Subsequent elements represent nested modules or directories.
-    path: Vec<Identifier>,
+    /// The module that the items are imported from.
+    path: UsePath,
 
     /// The specific item or list of items being imported from the resolved path.
     items: UseItems,
     span: Span,
 }
 
-impl_require_feature!(UseDecl {
-    requires: UnstableFeature::Imports, span: span;
-    recurse: items;
-});
-
-impl_require_feature!(UseItems {
-    variants:
-        Single(_),
-        List(_),
-});
+impl_require_feature!(UseDecl {});
 
 impl UseDecl {
     pub fn visibility(&self) -> &Visibility {
         &self.visibility
     }
 
-    /// Returns the full logical module path as a vector of string slices.
-    ///
-    /// This includes the Dependency Root Path Name (the first segment)
-    /// followed by all subsequent sub-module segments.
-    pub fn path(&self) -> &[Identifier] {
+    /// The module that the items are imported from.
+    pub fn path(&self) -> &UsePath {
         &self.path
     }
 
@@ -164,11 +198,6 @@ impl UseDecl {
 
     pub fn span(&self) -> &Span {
         &self.span
-    }
-
-    pub fn str_path(&self) -> String {
-        let path: PathBuf = self.path().iter().map(Identifier::as_str).collect();
-        path.display().to_string()
     }
 }
 
@@ -186,7 +215,7 @@ pub enum UseItems {
     ///
     /// # Example
     /// ```text
-    /// use core::math::add;
+    /// use crate::math::add;
     /// ```
     Single(AliasedSymbolName),
 
@@ -194,7 +223,7 @@ pub enum UseItems {
     ///
     /// # Example
     /// ```text
-    /// use core::math::{add, subtract};
+    /// use crate::math::{add, subtract};
     /// ```
     List(Vec<AliasedSymbolName>),
 }
@@ -453,8 +482,7 @@ impl TypeAlias {
 
     /// Access the type that the alias resolves to.
     ///
-    /// During the parsing stage, the resolved type may include aliases.
-    /// The compiler will later check if all contained aliases have been declared before.
+    /// Semantic analysis resolves each alias in the declaring module.
     pub fn ty(&self) -> &AliasedType {
         &self.ty
     }
@@ -970,17 +998,33 @@ impl MatchPattern {
     }
 }
 
+/// A module declared inline with `mod x { ... }` or in a separate file with `mod x;`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Module {
     visibility: Visibility,
     name: ModuleName,
-    items: Arc<[Item]>,
+    body: ModuleBody,
     span: Span,
 }
 
-impl_require_feature!(Module {
-    requires: UnstableFeature::Imports, span: span;
-    recurse: items;
+/// Where the items of a module live.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum ModuleBody {
+    /// The items were declared inline or loaded from a file.
+    Inline(Arc<[Item]>),
+    /// The file for `mod x;` has yet to be loaded.
+    File,
+    /// The driver reported a load error for `mod x;` or skipped a duplicate
+    /// `mod x;` for semantic analysis to report.
+    Failed,
+}
+
+impl_require_feature!(Module { recurse: body; });
+
+impl_require_feature!(ModuleBody {
+    variants: Inline(items),
+    File,
+    Failed,
 });
 
 impl Module {
@@ -993,14 +1037,31 @@ impl Module {
         &self.name
     }
 
-    /// Access the assignments of the module.
+    /// Where the items of the module live.
+    pub fn body(&self) -> &ModuleBody {
+        &self.body
+    }
+
+    /// Access the items of the module. Empty when the body is not loaded.
     pub fn items(&self) -> &[Item] {
-        &self.items
+        match &self.body {
+            ModuleBody::Inline(items) => items,
+            ModuleBody::File | ModuleBody::Failed => &[],
+        }
     }
 
     /// Access the span of the module.
     pub fn span(&self) -> &Span {
         &self.span
+    }
+
+    pub(crate) fn with_body(&self, body: ModuleBody) -> Self {
+        Self {
+            visibility: self.visibility,
+            name: self.name.shallow_clone(),
+            body,
+            span: self.span,
+        }
     }
 }
 

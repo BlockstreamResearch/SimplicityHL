@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use either::Either;
@@ -10,17 +11,25 @@ use crate::TemplateProgramWitness;
 
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumVariant, Expression, ExpressionInner,
-    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, Program,
-    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, Visibility,
+    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, ModuleBody, PathRoot,
+    Program, SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems,
+    UsePath, Visibility,
 };
 
 impl<'a> arbitrary::Arbitrary<'a> for UseDecl {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let visibility = Visibility::arbitrary(u)?;
-        let path_len = u.int_in_range(2..=4)?;
-        let path = (0..path_len)
+        let root = match u.int_in_range(0..=3u8)? {
+            0 => PathRoot::Crate,
+            1 => PathRoot::Current,
+            2 => PathRoot::Super(NonZeroUsize::MIN.saturating_add(u.int_in_range(0..=2)?)),
+            _ => PathRoot::Other(Identifier::arbitrary(u)?),
+        };
+        let path_len = u.int_in_range(0..=3)?;
+        let segments = (0..path_len)
             .map(|_| Identifier::arbitrary(u))
             .collect::<arbitrary::Result<_>>()?;
+        let path = UsePath::new(root, segments);
         let items = UseItems::arbitrary(u)?;
 
         Ok(Self {
@@ -119,11 +128,7 @@ impl<'a> arbitrary::Arbitrary<'a> for Program {
             }
         }
 
-        let items: Arc<[Item]> = items_vec.into();
-        Ok(Self {
-            items,
-            span: Span::DUMMY,
-        })
+        Ok(Self::new(items_vec, Span::DUMMY))
     }
 }
 
@@ -172,12 +177,16 @@ impl<'a> arbitrary::Arbitrary<'a> for Module {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let visibility = Visibility::arbitrary(u)?;
         let name = ModuleName::arbitrary(u)?;
-        let items_vec = generate_arbitrary_items(u)?;
+        let body = if bool::arbitrary(u)? {
+            ModuleBody::File
+        } else {
+            ModuleBody::Inline(generate_arbitrary_items(u)?.into())
+        };
 
         Ok(Self {
             visibility,
             name,
-            items: items_vec.into(),
+            body,
             span: Span::DUMMY,
         })
     }

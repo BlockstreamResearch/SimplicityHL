@@ -17,7 +17,7 @@ fn parse_with_diagnostics<'src>(
 }
 
 /// Parse `input` and return whether it was rejected and the collected error text.
-fn parse_with(input: &str, features: &UnstableFeatures) -> (bool, String) {
+pub fn parse_with(input: &str, features: &UnstableFeatures) -> (bool, String) {
     let mut diagnostics = DiagnosticManager::new();
     let program = parse_with_diagnostics(input, features, &mut diagnostics);
 
@@ -185,37 +185,9 @@ fn malformed_construct_containing_enum_keyword_reports_errors() {
 }
 
 #[test]
-fn test_gated_syntax_is_rejected_without_features() {
-    // Real `use`/`mod` syntax: rejected under none() (naming the feature + a
-    // -Z hint), accepted under all(). Delete when `imports` stabilizes.
-    for input in [
-        "use crate::foo::bar;\nfn main() { }",
-        "mod inner { }\nfn main() { }",
-    ] {
-        let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-        assert!(
-            rejected,
-            "gated syntax must be rejected without features (if this feature was \
-                 just stabilized, delete this test):\n{input}"
-        );
-        assert!(
-            error.contains("imports") && error.contains("-Z"),
-            "rejection should name the feature and suggest -Z, got:\n{error}"
-        );
-
-        let (rejected, error) = parse_with(input, &UnstableFeatures::all());
-        assert!(
-            !rejected,
-            "the same syntax must parse with all features enabled:\n{error}"
-        );
-    }
-}
-
-#[test]
-fn test_type_heavy_program_needs_no_features() {
-    // Types are traversed by `RequireFeature` but not gated, so a type-heavy,
-    // import-free program must parse with no features (no false-positive gates).
-    let input = r#"type Alias = u32;
+fn types_and_imports_need_no_features() {
+    let input = r#"mod types { pub type Alias = u32; pub mod inner; }
+use self::types::Alias;
 fn pick(e: Either<u32, u32>) -> u32 {
     match e {
         Left(a: u32) => a,
@@ -228,20 +200,15 @@ fn main() {
     assert!(jet::eq_32(chosen, chosen));
 }
 "#;
-    // `parse_from_str_with_errors` returns `Some` only when no errors were
-    // collected, so a non-rejection already proves there were no gate errors.
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-    assert!(
-        !rejected,
-        "type-heavy but import-free program should parse with no features:\n{error}"
-    );
+    assert!(!rejected, "{error}");
 }
 
 #[test]
 fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
     // The gate check skips error-recovered ASTs, so a program with
     // both a syntax error and gated syntax reports only the syntax error.
-    let input = "use crate::foo;\nfn main( {";
+    let input = "enum E { A }\nfn main( {";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
     assert!(rejected, "broken program must be rejected");
     assert!(
@@ -252,10 +219,9 @@ fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
 
 #[test]
 fn test_lexer_error_does_not_produce_spurious_feature_gate_error() {
-    // Lexer-side companion to the case above: the stray `@` lexes with an
-    // error but recovers a cleanly-parsing `use` AST, and a program that
-    // didn't lex cleanly skips the gate check — so no spurious `-Z` hint.
-    let input = "use crate@::foo;\nfn main() { }";
+    // The lexer skips `@`, leaving a valid enum. The lexer error must still
+    // prevent a feature check.
+    let input = "enum E@ { A }\nfn main() { }";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
     assert!(rejected, "program with a lexer error must be rejected");
     assert!(
@@ -271,7 +237,7 @@ fn test_use_decl_display_round_trips_with_aliases() {
         "use lib::A::foo as bar;",
         "use lib::A::{foo, bar as baz};",
     ] {
-        let (rejected, _, program) = parse_with_extended_out(input, &UnstableFeatures::all());
+        let (rejected, _, program) = parse_with_extended_out(input, &UnstableFeatures::none());
         assert!(!rejected, "parsing works");
         assert_eq!(program.unwrap().program().to_string(), format!("{input}\n"));
     }
@@ -395,7 +361,8 @@ fn formatting_parse_matches_regular_parser_pipeline() {
         ),
         ("// version\r\nsimc \"*\";\r\nfn main() {}", &no_features),
         ("use crate::foo::bar;\nfn main() {}", &no_features),
-        ("use crate::foo::bar;\nfn main() {}", &all_features),
+        ("enum E { A }\nfn main() {}", &no_features),
+        ("enum E { A }\nfn main() {}", &all_features),
         ("fn main( {", &no_features),
         ("fn main() { @// comment }", &no_features),
     ] {

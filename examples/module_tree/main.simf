@@ -1,0 +1,11 @@
+mod math;
+mod fees;
+
+use crate::fees::total;
+
+fn main() {
+    let price: u32 = 15;
+    let tax: u32 = 5;
+
+    assert!(jet::eq_32(total(price, tax), 35));
+}

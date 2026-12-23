@@ -1,3 +1,7 @@
+mod a {
+    pub mod b;
+}
+
 use crate::a::b::helper;
 
 fn main() {

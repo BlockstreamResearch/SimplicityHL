@@ -1,0 +1,6 @@
+// error: SuperAboveCrateRoot
+mod a {
+    use super::super::f;
+}
+fn f() {}
+fn main() {}

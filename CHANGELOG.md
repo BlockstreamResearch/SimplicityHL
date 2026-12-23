@@ -1,5 +1,39 @@
 # Unreleased
 
+## Breaking Changes
+
+* Remove `simc --dep` and `--project-root`. The input file is the crate root. Its directory anchors the module tree.
+* Replace `TemplateAst::new_with_dep` and `CompiledProgram::new_with_dep` with the corresponding `from_file` constructors.
+  Omit the dependency map when calling `TemplateAst::flatten`.
+* Remove the `resolution` module, the dependency-related `Error` variants, `CanonSourceFile::str_name` and `CanonPath::join`.
+* Reserve `self` and `super` as keywords and add `lexer::Token::{SelfLower, Super}`.
+* Change `parse::UseDecl::path()` from `&[Identifier]` to `&parse::UsePath`.
+  Use `root()` and `segments()` in place of the removed `UseDecl::drp_name` and `UseDecl::str_path`.
+* Use `parse::Module::body()` to distinguish the `ModuleBody` variants `Inline`, `File` and `Failed`.
+  `Module::items()` returns an empty slice for an unloaded module.
+* Retire `-Z imports`. Remove it from `simc` commands and drop the `Imports` variant from library feature lists.
+* Require `fn main` at the top level of the crate root.
+* Modules and types share one namespace. Declaring `type a = u8;` next to `mod a {}` is now an error.
+* Reject whitespace and comments around witness and parameter names in JSON files.
+
+## Added
+
+* Stabilize [MOD-1 internal modules](doc/roadmap/MOD.md#mod-1-internal-modules).
+  Define a module inline with `mod x { ... }` or use `mod x;` to load exactly one of `x.simf` and `x/mod.simf`.
+* Import names with `use` and re-export them with `pub use`.
+  Start paths with `crate::` for the root, `self::` for the current module or one or more `super::` segments for ancestors.
+* Resolve imports independently of declaration order and analyze definitions in dependency order.
+  Report import cycles, recursive definitions and module files that are missing, ambiguous or loaded more than once.
+* Load a crate with `TemplateAst::from_file` or `CompiledProgram::from_file`.
+  Use `TemplateAst::flatten` to inline file modules in place while preserving the program's CMR.
+
+## Fixed
+
+* Read debug labels for tracked calls from the file containing each call. [#463](https://github.com/BlockstreamResearch/SimplicityHL/issues/463)
+* Prevent a `.simf` file from silently replacing an inline module of the same name. [#467](https://github.com/BlockstreamResearch/SimplicityHL/issues/467)
+* Keep root enum declarations at the top level when flattening a crate. [#380](https://github.com/BlockstreamResearch/SimplicityHL/issues/380)
+* Accept keyword witness and parameter names such as `self` and `super` in JSON files.
+
 # 0.10.0 - 2026-12-01
 
 ## Breaking Changes

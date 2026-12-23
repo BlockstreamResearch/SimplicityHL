@@ -69,52 +69,86 @@ pub struct TemplateAst {
 }
 
 impl TemplateAst {
-    /// Parses a crate from its root file and flattens it into the source of a single program.
-    /// The text of the root file is the content of `source` as given.
+    /// Flatten a crate by replacing each `mod x;` with `mod x { ... }`.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// The program is not analyzed, so a program that would not compile can still be flattened.
     ///
     /// ## Errors
     ///
-    /// - The file cannot be parsed, its version directive does not accept this
+    /// - A file cannot be parsed, its version directive does not accept this
     ///   compiler, or it uses an unstable feature that is not enabled.
+    /// - A module file cannot be loaded or its declaration was skipped as a duplicate.
     /// - The root file does not define `fn main` at its top level.
     pub fn flatten(
         source: CanonSourceFile,
         unstable_features: &UnstableFeatures,
     ) -> Result<String, DiagnosticManager> {
-        let (program, diagnostics) = CrateLoader::build_program(source, unstable_features);
-
-        let Some(resolved_program) = program else {
+        let loaded = CrateLoader::build_program(source, unstable_features);
+        let mut diagnostics = loaded.diagnostics;
+        let (Some(resolved_program), false) = (loaded.program, diagnostics.has_errors()) else {
             return Err(diagnostics);
         };
+
+        if !loaded.skipped_duplicates.is_empty() {
+            diagnostics.extend(loaded.skipped_duplicates);
+            return Err(diagnostics);
+        }
+
+        // Flattening skips semantic analysis, including its entry point check.
+        if !resolved_program
+            .items()
+            .iter()
+            .any(|item| matches!(item, parse::Item::Function(f) if f.name() == driver::MAIN_STR))
+        {
+            diagnostics.push(error::Diagnostic::global(error::Error::CannotParse {
+                msg: error::Error::MainOutOfEntryFile.to_string(),
+            }));
+            return Err(diagnostics);
+        }
 
         Ok(resolved_program.to_string())
     }
 
     /// Parse the template of a SimplicityHL program from the root file of its crate.
-    /// The text of the root file is the content of `source` as given.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// ## Errors
     ///
-    /// The crate is not a valid SimplicityHL program.
+    /// A module file cannot be loaded or the crate is not a valid SimplicityHL program.
     pub fn from_file(
         source: CanonSourceFile,
         unstable_features: &UnstableFeatures,
         jet_hinter: Box<dyn ast::JetHinter>,
     ) -> Result<Self, DiagnosticManager> {
         let file = source.content();
-        let (program, mut diagnostics) = CrateLoader::build_program(source, unstable_features);
+        let loaded = CrateLoader::build_program(source, unstable_features);
+        Self::from_parsed(file, loaded.program, loaded.diagnostics, jet_hinter)
+    }
 
+    fn from_parsed(
+        file: Arc<str>,
+        program: Option<parse::Program>,
+        mut diagnostics: DiagnosticManager,
+        jet_hinter: Box<dyn ast::JetHinter>,
+    ) -> Result<Self, DiagnosticManager> {
         let Some(resolved_program) = program else {
             return Err(diagnostics);
         };
 
+        // Analyze independent items even if some module files failed to load.
         let Some(simfony) =
             ast::Program::analyze(&resolved_program, jet_hinter.clone_box(), &mut diagnostics)
         else {
             return Err(diagnostics);
         };
+        if diagnostics.has_errors() {
+            return Err(diagnostics);
+        }
 
         Ok(Self {
             simfony,
@@ -147,28 +181,13 @@ impl TemplateAst {
         let mut diagnostics = DiagnosticManager::default();
         let file = s.into();
 
-        let Some(resolved_program) = parse::Program::parse_from_str_with_errors(
+        let program = parse::Program::parse_from_str_with_errors(
             MAIN_MODULE,
             &file,
             unstable_features,
             &mut diagnostics,
-        ) else {
-            return Err(diagnostics);
-        };
-
-        let Some(simfony) =
-            ast::Program::analyze(&resolved_program, jet_hinter.clone_box(), &mut diagnostics)
-        else {
-            return Err(diagnostics);
-        };
-
-        Ok(Self {
-            simfony,
-            file,
-            jet_hinter,
-            diagnostics,
-            resolved_program,
-        })
+        );
+        Self::from_parsed(file, program, diagnostics, jet_hinter)
     }
 
     /// Access the parameters of the program.
@@ -215,8 +234,13 @@ impl TemplateAst {
             self.jet_hinter.clone_box(),
         )?;
 
+        let debug_symbols = match self.diagnostics.sources() {
+            Some(sources) => self.simfony.debug_symbols_from_sources(sources),
+            None => self.simfony.debug_symbols(self.file.as_ref()),
+        };
+
         Ok(CompiledProgram {
-            debug_symbols: self.simfony.debug_symbols(self.file.as_ref()),
+            debug_symbols,
             simplicity: commit.instantiate(arguments),
             witness_types: self.simfony.witness_types().shallow_clone(),
             parameter_types: self.simfony.parameters().shallow_clone(),
@@ -254,7 +278,9 @@ pub struct CompiledProgram {
 
 impl CompiledProgram {
     /// Parse and compile a SimplicityHL program from the root file of its crate.
-    /// The text of the root file is the content of `source` as given.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// ## See
     ///
@@ -596,49 +622,42 @@ pub(crate) mod tests {
 
     pub(crate) const MAIN: &str = "main.simf";
 
-    pub(crate) fn flatten_template_file(prog_path: &Path) -> String {
+    /// Compare the crate and its flattened form with and without debug symbols.
+    pub fn flatten_and_check_cmr(prog_path: &Path, features: &UnstableFeatures) -> String {
         let program_text = std::fs::read_to_string(prog_path).unwrap();
         let source = CanonSourceFile::new(
             CanonPath::canonicalize(prog_path).unwrap(),
             Arc::from(program_text),
         );
 
-        match TemplateAst::flatten(source, &UnstableFeatures::all()) {
-            Ok(single_file) => single_file,
-            Err(error) => panic!("{}", &error),
-        }
-    }
-
-    pub(crate) fn assert_flattened_cmr(prog_path: &Path, flattened: &str) {
-        let program_text = std::fs::read_to_string(prog_path).unwrap();
-        let source = CanonSourceFile::new(
-            CanonPath::canonicalize(prog_path).unwrap(),
-            Arc::from(program_text),
-        );
+        let flattened = TemplateAst::flatten(source.clone(), features)
+            .unwrap_or_else(|error| panic!("{error}"));
 
         for debug_symbols in [false, true] {
             let files = CompiledProgram::from_file(
                 source.clone(),
-                &UnstableFeatures::all(),
+                features,
                 Arguments::default(),
                 debug_symbols,
                 Box::new(ElementsJetHinter::new()),
             )
             .unwrap();
             let single = CompiledProgram::new_with_unstable(
-                flattened,
-                &UnstableFeatures::all(),
+                flattened.as_str(),
+                features,
                 Arguments::default(),
                 debug_symbols,
                 Box::new(ElementsJetHinter::new()),
             )
             .unwrap();
+            assert_eq!(files.witness_types(), single.witness_types(), "{flattened}");
             assert_eq!(
                 files.commit().cmr(),
                 single.commit().cmr(),
                 "debug symbols: {debug_symbols}\n{flattened}"
             );
         }
+        flattened
     }
 
     pub(crate) struct TestCase<T> {
@@ -892,7 +911,7 @@ pub(crate) mod tests {
     /// Compile and run the program in the file `main.simf` of the directory `root_path`.
     pub(crate) fn run_main_file_test(root_path: &str) {
         let main_path = PathBuf::from(root_path).join(MAIN);
-        TestCase::program_file_with_unstable(main_path, UnstableFeatures::all())
+        TestCase::program_file(main_path)
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
     }
@@ -900,25 +919,31 @@ pub(crate) mod tests {
     /// Compile and run the crate whose root is `main.simf` in `root_path`.
     pub(crate) fn run_crate_test(root_path: &str) {
         let main_path = PathBuf::from(root_path).join(MAIN);
-        TestCase::program_crate_with_unstable(main_path, UnstableFeatures::all())
+        TestCase::program_crate_with_unstable(main_path, UnstableFeatures::none())
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
     }
 
     #[test]
-    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate() {
         run_crate_test("./examples/local_crate");
     }
 
     #[test]
-    #[ignore = "needs `mod x;` to load module files"]
+    fn module_tree() {
+        run_crate_test("./examples/module_tree");
+        let main = Path::new("./examples/module_tree/main.simf");
+        let flattened = flatten_and_check_cmr(main, &UnstableFeatures::none());
+        assert!(flattened.contains("mod math {\n    mod ops {") && !flattened.contains("mod ops;"));
+    }
+
+    #[test]
     fn test_crate_keyword_compilation_success() {
         let ws = TempWorkspace::new("crate_success");
         let root = ws.create_dir("workspace");
         ws.create_file(
             format!("workspace/{MAIN}").as_str(),
-            "use crate::utils::add;\nfn main() { assert!(jet::eq_32(add(2, 2), 4)); }",
+            "mod utils;\nuse crate::utils::add;\nfn main() { assert!(jet::eq_32(add(2, 2), 4)); }",
         );
         ws.create_file(
             "workspace/utils.simf",
@@ -927,10 +952,62 @@ pub(crate) mod tests {
 
         let main_path = root.join(MAIN);
 
-        TestCase::<TemplateAst>::template_crate_with_unstable(&main_path, UnstableFeatures::all())
+        TestCase::<TemplateAst>::template_crate_with_unstable(&main_path, UnstableFeatures::none())
             .with_arguments(Arguments::default())
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
+    }
+
+    fn crate_src(
+        name: &str,
+        main: &str,
+        extra: &[(&str, &str)],
+    ) -> (TempWorkspace, CanonSourceFile) {
+        let ws = TempWorkspace::new(name);
+        let path = ws.create_file(&format!("workspace/{MAIN}"), main);
+        for (p, c) in extra {
+            ws.create_file(&format!("workspace/{p}"), c);
+        }
+        let src = CanonSourceFile::new(CanonPath::canonicalize(&path).unwrap(), main.into());
+        (ws, src)
+    }
+
+    #[test]
+    fn flatten_checks_enum_construction_in_module_files() {
+        // Only the child uses enum syntax. Flattening does not need to resolve E.
+        let child = ("a.simf", "fn f() -> E { E::A }");
+        let (_ws, src) = crate_src("module_enum", "mod a; fn main() {}", &[child]);
+        let err = TemplateAst::flatten(src.clone(), &UnstableFeatures::none()).unwrap_err();
+        assert!(err.to_string().contains("-Z enums"), "{err}");
+        TemplateAst::flatten(src, &UnstableFeatures::new([UnstableFeature::Enums])).unwrap();
+    }
+
+    #[test]
+    fn child_file_debug_symbols_resolve_from_child_source() {
+        use std::{cell::RefCell, rc::Rc};
+
+        let main = "mod child;\nuse crate::child::probe;\nfn main() {\n    let x: u32 = dbg!(probe(7));\n    assert!(jet::eq_32(x, 7));\n}\n";
+        let child = "pub fn probe(v: u32) -> u32 { let (_, r): (bool, u32) = dbg!(jet::add_32(v, 0)); r }\n";
+        let needle = "dbg!(jet::add_32(v, 0))";
+        let off = child.find(needle).unwrap();
+        assert!(main.get(off..off + needle.len()) != Some(needle));
+
+        let (_ws, src) = crate_src("child_debug_symbols", main, &[("child.simf", child)]);
+        let (feat, args) = (UnstableFeatures::none(), Arguments::default());
+        let elem = || Box::new(ElementsJetHinter::new());
+        let prog = CompiledProgram::from_file(src, &feat, args, true, elem()).unwrap();
+        let sat = prog.satisfy(WitnessValues::default()).unwrap();
+
+        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let sink = Rc::clone(&seen);
+        let mut tr = crate::tracker::DefaultTracker::build(sat.debug_symbols(), elem())
+            .with_debug_sink(move |label, _| sink.borrow_mut().push(label.to_string()));
+        sat.redeem()
+            .prune_with_tracker(&dummy_env::dummy(), &mut tr)
+            .unwrap();
+        let labels = seen.borrow();
+        let has = |s| labels.iter().any(|l| l == s);
+        assert!(has("probe(7)") && has("jet::add_32(v, 0)"), "{labels:?}");
     }
 
     #[test]
@@ -952,9 +1029,18 @@ pub(crate) mod tests {
 
     #[test]
     fn modules() {
-        TestCase::program_file_with_unstable("./examples/modules.simf", UnstableFeatures::all())
+        TestCase::program_file("./examples/modules.simf")
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
+    }
+
+    #[test]
+    fn relative_imports_compile_by_default() {
+        let source = "fn main() { check(); } use self::a::check;
+            mod a { pub fn check() { assert!(ok()); } use super::ok; }
+            fn ok() -> bool { true }";
+        let jets = Box::new(ElementsJetHinter::new());
+        CompiledProgram::new(source, Arguments::default(), false, jets).unwrap();
     }
 
     #[test]
@@ -1920,19 +2006,25 @@ mod error_tests {
     #[test]
     fn main_must_be_at_the_top_level_of_the_root_file() {
         let ws = TempWorkspace::new("main_in_module");
-        let main = ws.create_file(&format!("workspace/{MAIN}"), "mod m { fn main() {} }\n");
+        let source = "mod m { fn main() { missing } }";
+        let main = ws.create_file(&format!("workspace/{MAIN}"), source);
 
         let err = TemplateAst::from_file(
             source_file(&main),
-            &UnstableFeatures::all(),
+            &UnstableFeatures::none(),
             Box::new(ElementsJetHinter::new()),
         )
-        .expect_err("`fn main` of a module must not be accepted")
-        .render_to_string();
-        assert!(
-            err.contains(&Error::MainOutOfEntryFile.to_string()),
-            "{err}"
-        );
+        .expect_err("`fn main` of a module must not be accepted");
+        let errors = err.presentation_order();
+        assert_eq!(errors.len(), 3, "{err}");
+        assert!(matches!(errors[0].error(), Error::MainRequired));
+        assert!(matches!(errors[1].error(), Error::MainOutOfEntryFile));
+        assert!(matches!(
+            errors[1].location(),
+            error::Location::Code(span) if span.to_slice(source) == Some("fn main() { missing }")
+        ));
+        assert!(matches!(errors[2].error(), Error::UndefinedVariable { .. }));
+        assert!(TemplateAst::flatten(source_file(&main), &UnstableFeatures::none()).is_err());
     }
 }
 
@@ -1940,7 +2032,7 @@ mod error_tests {
 mod flatten_tests {
     use std::path::PathBuf;
 
-    use super::tests::{assert_flattened_cmr, flatten_template_file, MAIN};
+    use super::tests::{flatten_and_check_cmr, MAIN};
     use super::*;
 
     use crate::test_utils::{canon, TempWorkspace};
@@ -1966,11 +2058,115 @@ mod flatten_tests {
         }
 
         /// The flattened program, which must compile to the same program as the files.
-        fn flatten(&self) -> String {
-            let flattened = flatten_template_file(&self.main);
-            assert_flattened_cmr(&self.main, &flattened);
-            flattened
+        fn flatten(&self, features: &UnstableFeatures) -> String {
+            flatten_and_check_cmr(&self.main, features)
         }
+
+        fn source(&self) -> CanonSourceFile {
+            let text: Arc<str> = std::fs::read_to_string(&self.main).unwrap().into();
+            CanonSourceFile::new(canon(&self.main), text)
+        }
+    }
+
+    #[test]
+    fn flatten_reports_load_errors_before_skipped_files_and_missing_main() {
+        use crate::error::Error;
+
+        let flatten = |main: &str| {
+            let project = Project::new("flatten_errors", &[(MAIN, main)]);
+            TemplateAst::flatten(project.source(), &UnstableFeatures::all())
+        };
+        let only_error = |main: &str| {
+            let diagnostics = flatten(main).unwrap_err();
+            let [diagnostic] = diagnostics.diagnostics() else {
+                panic!("expected one error for {main}: {diagnostics}");
+            };
+            diagnostic.error().clone()
+        };
+
+        assert!(matches!(
+            only_error("mod a {} mod a; mod missing;"),
+            Error::ModuleFileNotFound { name, .. } if name.as_str() == "missing"
+        ));
+        assert!(matches!(
+            only_error("mod a {} mod a;"),
+            Error::ModuleRedefined { name } if name.as_str() == "a"
+        ));
+        assert!(matches!(
+            only_error("mod a {} mod a {}"),
+            Error::CannotParse { msg } if msg == Error::MainOutOfEntryFile.to_string()
+        ));
+        flatten("mod a {} mod a {} fn main() {}").unwrap();
+    }
+
+    #[test]
+    fn flattened_tree_cmr_idempotent_and_missing_module_recovery() {
+        let files = [
+            ("module.simf", "pub fn add(a: u32, b: u32) -> u32 { let (_, s): (bool, u32) = jet::add_32(a, b); s }"),
+            (MAIN, "mod module; mod math; mod fees { pub mod tax; } use crate::fees::tax::with_tax; fn main() { assert!(jet::eq_32(dbg!(with_tax(4)), 9)); }"),
+            ("math/mod.simf", "mod ops; pub use self::ops::double;"),
+            ("math/ops.simf", "use crate::module::add; pub fn double(x: u32) -> u32 { dbg!(add(x, x)) }"),
+            ("fees/tax.simf", "use crate::math::double; use super::super::module::add; pub fn with_tax(x: u32) -> u32 { add(double(x), 1) }"),
+        ];
+        let feat = UnstableFeatures::none();
+        let flat = Project::new("flatten_tree", &files).flatten(&feat);
+        assert!(
+            flat.contains("\nmod math {\n    mod ops {")
+                && flat.contains("\nmod fees {\n    pub mod tax {")
+                && !flat.contains("mod ops;")
+        );
+        let again = Project::new("flatten_tree_again", &[(MAIN, &flat)]).flatten(&feat);
+        assert_eq!(flat, again);
+
+        let spaced_files = [
+            ("x.simf", "pub fn f() -> u32 { 7 }"),
+            (
+                MAIN,
+                "mod x; use self::x as jet; use self::jet ::f; \
+                 use self::x as witness; use self::witness ::f as g; \
+                 use self::x as param; use self::param ::f as h; \
+                 fn main() { assert!(jet::eq_32(f(), g())); assert!(jet::eq_32(g(), h())); }",
+            ),
+        ];
+        let spaced_flat = Project::new("flatten_spaced_prefix", &spaced_files).flatten(&feat);
+        assert_eq!(
+            spaced_flat,
+            Project::new("flatten_spaced_again", &[(MAIN, &spaced_flat)]).flatten(&feat)
+        );
+
+        let err_of = |p: &Project| {
+            let h = Box::new(ast::ElementsJetHinter::new());
+            TemplateAst::from_file(p.source(), &feat, h).unwrap_err()
+        };
+        let rec_src = "mod gone; use crate::gone::f; fn main() { f(); let _: bool = 1; }";
+        let diags = err_of(&Project::new("missing_mod_rec", &[(MAIN, rec_src)]));
+        let msg = diags.to_string();
+        assert!(
+            diags.error_count() == 2
+                && msg.contains("`gone` not found")
+                && msg.contains("type `bool`"),
+            "{msg}"
+        );
+
+        let alone = Project::new("missing_mod_alone", &[(MAIN, "mod gone; fn main() {}")]);
+        assert_eq!(err_of(&alone).error_count(), 1);
+        assert!(TemplateAst::flatten(alone.source(), &feat).is_err());
+    }
+
+    #[test]
+    fn flattening_preserves_enum_aliases_and_witness_types() {
+        let feat = UnstableFeatures::new([UnstableFeature::Enums]);
+        // Printing `witness::A` would introduce a witness into a program with none.
+        let main =
+            "pub enum E { A, B } use crate::E as witness; fn main() { let _: E = witness ::A; }";
+        Project::new("flatten_enum_alias", &[(MAIN, main)]).flatten(&feat);
+
+        let main = "pub enum E { A, B } mod child; use crate::child::choose; use crate::E as jet;
+            fn main() {
+                let _: E = match witness::CHOICE { jet ::A => choose(), jet ::B => jet ::A, };
+            }";
+        let child = "use super::E as param; pub fn choose() -> param { param ::B }";
+        Project::new("flatten_enum_match", &[(MAIN, main), ("child.simf", child)]).flatten(&feat);
     }
 
     #[test]
@@ -1979,8 +2175,9 @@ mod flatten_tests {
             mod a { pub mod b { pub fn f() -> u32 { 1 } } use crate::a::b::f; pub fn g() -> u32 { f() } }
             use crate::a::g;
             fn main() { assert!(jet::eq_32(g(), 1)); }";
-        let once = Project::new("flatten_once", &[(MAIN, source)]).flatten();
-        let twice = Project::new("flatten_twice", &[(MAIN, &once)]).flatten();
+        let feat = UnstableFeatures::new([UnstableFeature::Enums]);
+        let once = Project::new("flatten_once", &[(MAIN, source)]).flatten(&feat);
+        let twice = Project::new("flatten_twice", &[(MAIN, &once)]).flatten(&feat);
         assert_eq!(once, twice);
     }
 }
@@ -2039,13 +2236,11 @@ mod functional_tests {
     }
 
     #[test]
-    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate_resolution() {
         run_crate_test(format!("{}/local-crate", VALID_TESTS_DIR).as_str());
     }
 
     #[test]
-    #[ignore = "needs `mod x;` to load module files"]
     fn local_crate_nested_resolution() {
         run_crate_test(format!("{}/local-crate-nested", VALID_TESTS_DIR).as_str());
     }

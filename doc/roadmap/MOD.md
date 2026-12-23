@@ -4,7 +4,7 @@ Rust-2018-style modules, external crates, and content-based identity.
 
 | ID    | Name              | Owner   | Status       |
 |-------|-------------------|---------|--------------|
-| MOD-1 | Internal modules  | @KyrylR | Proposed     |
+| MOD-1 | Internal modules  | @KyrylR | Completed    |
 | MOD-2 | External crates   | TBD     | Needs design |
 | MOD-3 | External crates 2 | TBD     | Needs design |
 
@@ -83,6 +83,9 @@ Naming another crate is MOD-2.
 
 `self`, `super`, `crate`, `use`, `mod`, `pub` are reserved keywords. There are no glob imports and no qualified paths in
 expressions.
+
+The entry point is the `main` function in the crate root.
+The compiler rejects `use ... as main` with `MainCannotBeAlias`.
 
 #### Visibility
 
@@ -237,7 +240,9 @@ Existing programs see four changes:
 - `self` and `super` are keywords, so they can no longer name a function, type, variable or module;
 - a `use` no longer loads a file, and `--dep` is removed.
 
-Item order does not reach the CMR (see `doc/architecture.md`).
+The compiler starts at `main` and follows calls to their resolved definitions.
+If `main` calls `a()` before `b()`, swapping the declarations of `a` and `b` preserves that call order.
+Without `--debug`, reordering declarations preserves the program's Commitment Merkle Root (CMR).
 With `--debug`, debug symbols are numbered in the order in which analysis reaches the calls, so a reordered program can
 get a different debug CMR, as moving a function already could on master.
 A flattened program keeps the source order, so it gets the same debug CMR as the multi-file one.

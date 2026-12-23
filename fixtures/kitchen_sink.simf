@@ -12,7 +12,7 @@ simc ">=0.10.0";
  * flag for any new unstable feature:
  *
  *     simc fixtures/kitchen_sink.simf -a fixtures/kitchen_sink.args \
- *         -w fixtures/kitchen_sink.wit -Z imports -Z enums -Z raw_hash \
+ *         -w fixtures/kitchen_sink.wit -Z enums -Z raw_hash \
  *         --debug --json | jq '{program, witness}' > test-data/kitchen_sink.json
  *
  * `--debug` is needed because the regression test compiles with debug symbols.
@@ -39,6 +39,10 @@ pub enum Parity {
     Odd,
 }
 
+// Import through a module alias before declaring the alias and its target.
+use crate::arith::quadruple;
+use crate::math::ops as arith;
+
 // Modules: nested, public and private items, `use` inside a module
 mod math {
     pub mod ops {
@@ -47,17 +51,18 @@ mod math {
             sum
         }
 
-        fn double_private(x: u32) -> u32 {
-            add(x, x)
-        }
-
+        // Uses a function that is defined later.
         pub fn quadruple(x: u32) -> u32 {
             double_private(double_private(x))
         }
+
+        fn double_private(x: u32) -> u32 {
+            add(x, x)
+        }
     }
 
-    use crate::math::ops::add;
-    use crate::Parity;
+    use self::ops::add;
+    use super::Parity;
 
     pub fn add_three(a: u32, b: u32, c: u32) -> u32 {
         add(add(a, b), c)
@@ -74,8 +79,7 @@ mod math {
     }
 }
 
-// Single import, list import, and `as` aliases
-use crate::math::ops::quadruple;
+// List imports and `as` aliases
 use crate::math::{add_three as sum3, parity};
 use crate::math::ops::{add, quadruple as times_four};
 
