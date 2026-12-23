@@ -1,20 +1,29 @@
 mod cli;
 
+use std::process::ExitCode;
+
 use clap::Parser;
 
 use crate::cli::Cli;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
-    let output = cli.compile()?;
+    let output = match cli.compile() {
+        Ok(output) => output,
+        Err(error) => {
+            error.report();
+            return ExitCode::FAILURE;
+        }
+    };
 
     #[cfg(feature = "serde")]
     if cli.json {
-        println!("{}", serde_json::to_string(&output)?);
-        return Ok(());
+        let json = serde_json::to_string(&output).expect("all keys are strings");
+        println!("{json}");
+        return ExitCode::SUCCESS;
     }
 
     println!("{output}");
 
-    Ok(())
+    ExitCode::SUCCESS
 }
