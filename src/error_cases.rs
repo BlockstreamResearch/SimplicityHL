@@ -74,6 +74,7 @@ coverage! {
     RedefinedItem => Tested,
     UnresolvedItem => Tested,
     PrivateItem => Tested,
+    PrivateItemReexported => Tested,
     MissingCrateKeyword => Tested,
     MainNoInputs => Tested,
     MainNoOutput => Tested,

@@ -180,3 +180,38 @@ fn long_path_through_module_aliases() {
 
     analyze(&source).unwrap();
 }
+
+#[test]
+fn descendant_private_visibility_and_reexport_rules() {
+    for source in [
+        "mod a { fn s() {} type T = u8; mod h { pub fn f() {} }
+             pub mod c {
+                 use crate::a::{s, T, h}; use crate::a::c::h::f; use crate::a as p;
+                 use crate::a::c::p::{s as s2, T as T2}; use crate::a::c::p::h::f as f2;
+                 pub fn g() { s(); s2(); f(); f2(); let _: (T, T2) = (1, 2); }
+             } }
+         use crate::a::c::g; fn main() { g() }",
+        "mod a { pub fn f() {} } use crate::a as p; use crate::p::f; fn main() { f() }",
+        "pub mod a { mod h { pub fn f() {} } pub use crate::a::h::f; }
+         mod b { use crate::a::f; pub use crate::a::f as g; }
+         use crate::b::g; fn main() { g() }",
+    ] {
+        analyze(source).unwrap_or_else(|error| panic!("{source}\n{error}"));
+    }
+
+    assert_errors(
+        "mod b { pub fn f() {} }
+         mod a { fn s() {} type T = u8; mod h {} use crate::b::f; pub use crate::a::h;
+             pub mod c { pub use crate::a::{s, T, f}; } }
+         mod sib { use crate::a::{s, h}; }
+         fn main() {}",
+        &[
+            "Item `h` is private and cannot be re-exported with `pub use`",
+            "Item `s` is private and cannot be re-exported with `pub use`",
+            "Item `T` is private and cannot be re-exported with `pub use`",
+            "Item `f` is private and cannot be re-exported with `pub use`",
+            "Item `s` is private",
+            "Item `h` is private",
+        ],
+    );
+}

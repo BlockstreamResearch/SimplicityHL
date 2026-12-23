@@ -823,6 +823,9 @@ pub enum Error {
     PrivateItem {
         name: String,
     },
+    PrivateItemReexported {
+        name: String,
+    },
     MissingCrateKeyword,
     MainNoInputs,
     MainNoOutput,
@@ -1053,6 +1056,10 @@ impl fmt::Display for Error {
             Error::PrivateItem { name } => write!(
                 f,
                 "Item `{name}` is private"
+            ),
+            Error::PrivateItemReexported { name } => write!(
+                f,
+                "Item `{name}` is private and cannot be re-exported with `pub use`"
             ),
             Error::InvalidNumberOfArguments { expected, found } => write!(
                 f,

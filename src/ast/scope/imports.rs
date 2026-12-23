@@ -43,7 +43,7 @@ pub(super) struct ImportItem<'a> {
 pub(super) enum ItemStatus {
     /// The target does not bind the name yet.
     Pending,
-    /// Every binding found so far is private.
+    /// Every binding found so far is denied by privacy.
     Denied(Error),
     /// At least one namespace was importable, even if the local name was already taken.
     Bound,
@@ -264,15 +264,20 @@ impl<'a> ImportResolver<'a> {
         let Some(binding) = self.tree.binding(source) else {
             return self.wait(source, Waiter::Item(id, namespace));
         };
-        if binding.visibility == Visibility::Private {
+        let visibility = *entry.decl.visibility();
+        if !self.tree.can_access(entry.importer, target, binding) {
             let name = item.source.to_string();
             return self.deny(id, Error::PrivateItem { name });
+        }
+        if (binding.visibility, visibility) == (Visibility::Private, Visibility::Public) {
+            let name = item.source.to_string();
+            return self.deny(id, Error::PrivateItemReexported { name });
         }
 
         let local = entry.local_slot(item, namespace);
         let imported = Binding {
             def: binding.def,
-            visibility: *entry.decl.visibility(),
+            visibility,
             origin: BindingOrigin::Import {
                 span: *entry.decl.span(),
                 index: id.item_index,

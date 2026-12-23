@@ -1,0 +1,10 @@
+// error: PrivateItemReexported
+// flags: imports
+mod a {
+    fn secret() {}
+
+    pub mod child {
+        pub use crate::a::secret;
+    }
+}
+fn main() {}
