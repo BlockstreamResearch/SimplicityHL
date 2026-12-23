@@ -139,6 +139,27 @@ fn malformed_construct_containing_enum_keyword_reports_errors() {
 }
 
 #[test]
+fn inline_modules_check_unstable_features() {
+    let check = |parse: fn(&str, &UnstableFeatures) -> (bool, String)| {
+        for (input, flag) in [
+            ("mod a { fn f() -> E { E::A } }", "-Z enums"),
+            (
+                "mod a { fn f() -> u256 { raw_hash::<(u8,)>((1,)) } }",
+                "-Z raw_hash",
+            ),
+        ] {
+            let (rejected, error) = parse(input, &UnstableFeatures::none());
+            assert!(rejected && error.contains(flag), "{input}: {error}");
+            let (rejected, error) = parse(input, &UnstableFeatures::all());
+            assert!(!rejected, "{input}: {error}");
+        }
+    };
+    check(parse_with);
+    #[cfg(feature = "fmt")]
+    check(super::lossless::parse_with);
+}
+
+#[test]
 fn test_gated_syntax_is_rejected_without_features() {
     // Real `use`/`mod` syntax: rejected under none() (naming the feature + a
     // -Z hint), accepted under all(). Delete when `imports` stabilizes.
@@ -195,7 +216,7 @@ fn main() {
 fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
     // The gate check skips error-recovered ASTs, so a program with
     // both a syntax error and gated syntax reports only the syntax error.
-    let input = "use crate::foo;\nfn main( {";
+    let input = "enum E { A }\nfn main( {";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
 
     assert!(rejected, "broken program must be rejected");
@@ -207,10 +228,9 @@ fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
 
 #[test]
 fn test_lexer_error_does_not_produce_spurious_feature_gate_error() {
-    // Lexer-side companion to the case above: the stray `@` lexes with an
-    // error but recovers a cleanly-parsing `use` AST, and a program that
-    // didn't lex cleanly skips the gate check — so no spurious `-Z` hint.
-    let input = "use crate@::foo;\nfn main() { }";
+    // The lexer skips `@`, leaving a valid enum. The lexer error must still
+    // prevent a feature check.
+    let input = "enum E@ { A }\nfn main() { }";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
 
     assert!(rejected, "program with a lexer error must be rejected");

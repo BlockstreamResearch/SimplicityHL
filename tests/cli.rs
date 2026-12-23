@@ -250,17 +250,42 @@ fn cli_module_file_version_mismatch_rejected() {
         ],
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
-        .arg(root.join("main.simf"))
-        .args(["-Z", "imports"])
-        .output()
-        .expect("failed to run simc");
-    assert!(!output.status.success());
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_simc(root.join("main.simf"), &[]);
+    let err = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("Incompatible compiler version") && stderr.contains("module.simf"),
-        "expected an incompatible-version error pointing at the module file, got:\n{stderr}"
+        !output.status.success()
+            && err.contains("Incompatible compiler version")
+            && err.contains("module.simf"),
+        "{err}"
+    );
+}
+
+fn run_simc(file: impl AsRef<Path>, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_simc"))
+        .arg(file.as_ref())
+        .args(["-Z", "imports"])
+        .args(args)
+        .output()
+        .expect("failed to run simc")
+}
+
+#[test]
+fn cli_raw_hash_in_module_file_requires_its_flag() {
+    let main = "simc \"*\"; mod a; use crate::a::f; fn main() { let _: u256 = f(); }";
+    let child = "simc \"*\"; pub fn f() -> u256 { raw_hash::<(u8,)>((1,)) }";
+    let root = setup_project("module_raw_hash", &[("main.simf", main), ("a.simf", child)]);
+    let file = root.join("main.simf");
+    let disabled = run_simc(&file, &[]);
+    let err = String::from_utf8_lossy(&disabled.stderr);
+    assert!(
+        !disabled.status.success() && err.contains("-Z raw_hash") && err.contains("a.simf"),
+        "{err}"
+    );
+    let enabled = run_simc(&file, &["-Z", "raw_hash"]);
+    assert!(
+        enabled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enabled.stderr)
     );
 }
 
@@ -272,19 +297,12 @@ fn cli_target_bitcoin_multi_file() {
         "target_bitcoin_multi_file",
         &[("main.simf", main), ("btc.simf", btc_file)],
     );
-    let run = |extra: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_simc"))
-            .arg(root.join("main.simf"))
-            .args(["-Z", "imports"])
-            .args(extra)
-            .output()
-            .expect("failed to run simc")
-    };
-    let btc = run(&["--target", "bitcoin"]);
+    let file = root.join("main.simf");
+    let btc = run_simc(&file, &["--target", "bitcoin"]);
     assert!(
         btc.status.success() && String::from_utf8_lossy(&btc.stdout).contains("Target:\nbitcoin")
     );
-    let elem = run(&[]);
+    let elem = run_simc(&file, &[]);
     let err = String::from_utf8_lossy(&elem.stderr);
     assert!(
         !elem.status.success()

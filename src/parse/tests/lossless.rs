@@ -17,7 +17,7 @@ fn parse_with_diagnostics<'src>(
 }
 
 /// Parse `input` and return whether it was rejected and the collected error text.
-fn parse_with(input: &str, features: &UnstableFeatures) -> (bool, String) {
+pub fn parse_with(input: &str, features: &UnstableFeatures) -> (bool, String) {
     let mut diagnostics = DiagnosticManager::new();
     let program = parse_with_diagnostics(input, features, &mut diagnostics);
 
@@ -241,7 +241,7 @@ fn main() {
 fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
     // The gate check skips error-recovered ASTs, so a program with
     // both a syntax error and gated syntax reports only the syntax error.
-    let input = "use crate::foo;\nfn main( {";
+    let input = "enum E { A }\nfn main( {";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
     assert!(rejected, "broken program must be rejected");
     assert!(
@@ -252,10 +252,9 @@ fn test_syntax_error_does_not_produce_spurious_feature_gate_error() {
 
 #[test]
 fn test_lexer_error_does_not_produce_spurious_feature_gate_error() {
-    // Lexer-side companion to the case above: the stray `@` lexes with an
-    // error but recovers a cleanly-parsing `use` AST, and a program that
-    // didn't lex cleanly skips the gate check — so no spurious `-Z` hint.
-    let input = "use crate@::foo;\nfn main() { }";
+    // The lexer skips `@`, leaving a valid enum. The lexer error must still
+    // prevent a feature check.
+    let input = "enum E@ { A }\nfn main() { }";
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
     assert!(rejected, "program with a lexer error must be rejected");
     assert!(
@@ -395,7 +394,8 @@ fn formatting_parse_matches_regular_parser_pipeline() {
         ),
         ("// version\r\nsimc \"*\";\r\nfn main() {}", &no_features),
         ("use crate::foo::bar;\nfn main() {}", &no_features),
-        ("use crate::foo::bar;\nfn main() {}", &all_features),
+        ("enum E { A }\nfn main() {}", &no_features),
+        ("enum E { A }\nfn main() {}", &all_features),
         ("fn main( {", &no_features),
         ("fn main() { @// comment }", &no_features),
     ] {
