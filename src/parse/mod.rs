@@ -112,6 +112,10 @@ pub enum Visibility {
 pub enum PathRoot {
     /// `crate`, the root of the crate.
     Crate,
+    /// `self`, the current module.
+    Current,
+    /// `super`, repeated once for each enclosing module level.
+    Super(NonZeroUsize),
     /// A first segment that is an identifier.
     Other(Identifier),
 }

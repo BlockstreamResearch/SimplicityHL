@@ -17,7 +17,7 @@ use ariadne::{Cache, Color, Config, Label as AriadneLabel, Report, ReportKind, S
 
 use itertools::Itertools;
 
-use crate::driver::{SourceMap, CRATE_STR, MAIN_MODULE};
+use crate::driver::{SourceMap, CRATE_STR, MAIN_MODULE, SELF_STR, SUPER_STR};
 use crate::lexer::Token;
 use crate::parse::MatchPattern;
 use crate::str::{AliasName, FunctionName, Identifier, JetName, ModuleName};
@@ -827,6 +827,7 @@ pub enum Error {
         name: String,
     },
     MissingCrateKeyword,
+    SuperAboveCrateRoot,
     MainNoInputs,
     MainNoOutput,
     MainRequired,
@@ -1018,7 +1019,11 @@ impl fmt::Display for Error {
             ),
             Error::MissingCrateKeyword => write!(
                 f,
-                "Imports must begin with `{CRATE_STR}`",
+                "Imports must begin with `{CRATE_STR}`, `{SELF_STR}` or `{SUPER_STR}`",
+            ),
+            Error::SuperAboveCrateRoot => write!(
+                f,
+                "`{SUPER_STR}` cannot go above the crate root",
             ),
             Error::MainNoInputs => write!(
                 f,

@@ -180,6 +180,15 @@ pub(crate) const ALIAS_RESERVED: &[&str] = &[
 
 pub(crate) const MODULE_RESERVED: &[&str] = &["jet", "witness", "param"];
 
+/// Keep a path segment and the following identifier from lexing as one built-in token.
+pub(crate) fn path_separator(segment: &str) -> &'static str {
+    if MODULE_RESERVED.contains(&segment) {
+        " ::"
+    } else {
+        "::"
+    }
+}
+
 pub fn is_reserved_function_name(name: &str) -> bool {
     FUNCTION_RESERVED.contains(&name) || crate::lexer::is_keyword(name)
 }

@@ -11,7 +11,7 @@ use crate::array::{BTreeSlice, Combiner, Partition, Unfolder};
 use crate::error::{Diagnostic, Error, WithSpan};
 use crate::num::{NonZeroPow2Usize, Pow2Usize, U256};
 use crate::parse::ParseFromStr;
-use crate::str::{Binary, Decimal, Hexadecimal, Identifier};
+use crate::str::{path_separator, Binary, Decimal, Hexadecimal, Identifier};
 use crate::types::{
     ResolvedType, StructuralType, TypeConstructible, TypeDeconstructible, TypeInner, UIntType,
 };
@@ -465,7 +465,9 @@ impl fmt::Display for Value {
                     match data.n_children_yielded {
                         0 => {
                             let info = data.node.ty().as_enum().expect("value is type-checked");
-                            write!(f, "{}::{}", info.name(), info.variants()[*index].name())?;
+                            let name = info.name();
+                            let variant = info.variants()[*index].name();
+                            write!(f, "{name}{}{variant}", path_separator(name))?;
                             if !payload.is_empty() {
                                 f.write_str("(")?;
                             }

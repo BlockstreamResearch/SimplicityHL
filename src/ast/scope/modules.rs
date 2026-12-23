@@ -211,6 +211,11 @@ impl Default for ModuleTree {
 }
 
 impl ModuleTree {
+    /// The enclosing module, or `None` at the crate root.
+    pub(super) fn parent(&self, module: ModuleId) -> Option<ModuleId> {
+        self.modules[module.0].parent.as_ref().map(|(id, _)| *id)
+    }
+
     /// Format `name` in `module` as a crate-rooted path, such as `crate::a::f`.
     pub(super) fn qualified(&self, mut module: ModuleId, name: &str) -> String {
         let mut segments = vec![name];

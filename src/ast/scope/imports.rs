@@ -59,14 +59,29 @@ pub(super) struct ImportId {
     pub(super) item_index: usize,
 }
 
+pub(super) fn resolve_root(
+    tree: &ModuleTree,
+    importer: ModuleId,
+    root: &PathRoot,
+) -> Result<ModuleId, Error> {
+    match root {
+        PathRoot::Crate => Ok(ModuleId::ROOT),
+        PathRoot::Current => Ok(importer),
+        PathRoot::Super(levels) => (0..levels.get())
+            .try_fold(importer, |module, _| tree.parent(module))
+            .ok_or(Error::SuperAboveCrateRoot),
+        PathRoot::Other(_) => Err(Error::MissingCrateKeyword),
+    }
+}
+
 impl<'a> UseEntry<'a> {
-    fn new(importer: ModuleId, decl: &'a parse::UseDecl) -> Self {
-        let path = match decl.path().root() {
-            PathRoot::Crate => PathState::Walking {
-                current: ModuleId::ROOT,
+    fn new(tree: &ModuleTree, importer: ModuleId, decl: &'a parse::UseDecl) -> Self {
+        let path = match resolve_root(tree, importer, decl.path().root()) {
+            Ok(current) => PathState::Walking {
+                current,
                 segment: 0,
             },
-            PathRoot::Other(_) => PathState::Invalid(Error::MissingCrateKeyword),
+            Err(error) => PathState::Invalid(error),
         };
         let items = match decl.items() {
             UseItems::Single(item) => std::slice::from_ref(item),
@@ -175,7 +190,7 @@ impl<'a> ImportResolver<'a> {
     fn new(tree: ModuleTree, uses: Vec<(ModuleId, &'a parse::UseDecl)>) -> Self {
         let uses = uses
             .into_iter()
-            .map(|(importer, decl)| UseEntry::new(importer, decl))
+            .map(|(importer, decl)| UseEntry::new(&tree, importer, decl))
             .collect();
         Self {
             tree,

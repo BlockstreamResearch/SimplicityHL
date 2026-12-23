@@ -306,3 +306,33 @@ fn test_enum_declaration_reserved_name() {
         );
     }
 }
+
+#[test]
+fn reserved_prefixes_round_trip_as_paths() {
+    for name in ["jet", "witness", "param"] {
+        let source = format!(
+            "use {name} ::x;\nuse self::{name} ::inner::{name} ::x;\nuse self::{name}::{{x, y}};\n\
+             fn main() {{ let x: E = {name} ::A; match x {{ {name} ::A => (), {name} ::B => (), }} }}"
+        );
+        let program = Program::parse_from_str(&source).unwrap();
+        let printed = program.to_string();
+        assert_eq!(
+            Program::parse_from_str(&printed).unwrap(),
+            program,
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn relative_use_paths_round_trip_and_reject_misplaced_keywords() {
+    let source = "use self::a::f;\nuse super::g as h;\npub use super::super::b::{x, y};\n\
+                  use self::jet ::f;\nuse self::witness ::param ::g;\nuse jet ::h;\n";
+    assert_eq!(Program::parse_from_str(source).unwrap().to_string(), source);
+    let bad = "use crate::self::f;\nuse crate::super::f;\nuse a::super::f;\n\
+               use self::super::f;\nuse super::self::f;\nuse self::self::f;\n\
+               use crate::a::self;\nuse crate::a::f as super;\nuse self;\nuse super;";
+    for invalid in bad.lines() {
+        assert!(Program::parse_from_str(invalid).is_err(), "{invalid}");
+    }
+}

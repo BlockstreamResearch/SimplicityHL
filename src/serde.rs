@@ -468,6 +468,19 @@ mod tests {
     }
 
     #[test]
+    fn enum_named_witness_round_trips() {
+        let ty = unit_enum("witness", &["A", "B"]);
+        let value = Value::parse_from_str("witness ::A", &ty).unwrap();
+        let key = TemplateProgramWitness::witness_from_str("X");
+        let values = WitnessValues::from_map(HashMap::from([(key.clone(), value)]));
+        let json = serde_json::to_string(&values).unwrap();
+        assert_eq!(json, r#"{"X":"witness ::A"}"#);
+        let raw: UnresolvedValues = serde_json::from_str(&json).unwrap();
+        let types = WitnessTypes::from(HashMap::from([(key, ty)]));
+        assert_eq!(raw.resolve::<WitnessValues, _>(&types).unwrap(), values);
+    }
+
+    #[test]
     fn payload_enum_witness_value_round_trips() {
         use crate::types::{EnumInfo, EnumVariantInfo};
         use crate::value::ValueConstructible;

@@ -1,0 +1,7 @@
+// error: SuperAboveCrateRoot
+// flags: imports
+mod a {
+    use super::super::f;
+}
+fn f() {}
+fn main() {}

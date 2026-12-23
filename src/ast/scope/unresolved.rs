@@ -12,7 +12,7 @@ use crate::parse::{self, Visibility};
 use crate::str::ModuleName;
 
 use super::components::Components;
-use super::imports::{ImportId, ImportItem, ItemStatus, PathState, UseEntry};
+use super::imports::{resolve_root, ImportId, ImportItem, ItemStatus, PathState, UseEntry};
 use super::modules::{Def, ModuleId, ModuleTree, Namespace, Slot};
 use super::wait_graph::WaitGraph;
 
@@ -222,8 +222,9 @@ fn target_ignoring_privacy(tree: &ModuleTree, entry: &UseEntry<'_>) -> Option<Mo
     match entry.path {
         PathState::Resolved(target) => Some(target),
         PathState::Private(_) => {
+            let root = resolve_root(tree, entry.importer, entry.decl.path().root()).ok()?;
             let mut segments = 0..entry.decl.path().segments().len();
-            segments.try_fold(ModuleId::ROOT, |module, segment| {
+            segments.try_fold(root, |module, segment| {
                 match tree.binding(entry.segment_slot(module, segment))?.def {
                     Def::Module(next) => Some(next),
                     Def::Type(_) | Def::Function(_) => None,

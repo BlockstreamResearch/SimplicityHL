@@ -327,3 +327,48 @@ fn import_cycles_and_downstream_suppression() {
         errors[0],
     );
 }
+
+#[test]
+fn duplicate_modules_have_independent_import_cycles() {
+    let cycle =
+        "Imports depend on each other in a cycle: `crate::d::a` -> `crate::d::b` -> `crate::d::a`";
+    assert_errors(
+        "mod d { use self::a as b; use self::b as a; }
+         mod d { use self::a as b; use self::b as a; }
+         fn main() {}",
+        &[cycle, "Module `d` was defined multiple times", cycle],
+    );
+}
+
+#[test]
+fn relative_use_paths_resolution_and_privacy() {
+    for valid in [
+        "fn top() -> u32 { 1 } mod a { pub fn f() -> u32 { 2 } pub mod b { \
+         use self::c::deep; use super::f; use super::super::top; pub mod c { pub fn deep() -> u32 { 3 } } \
+         pub fn sum() -> u32 { let (_, x): (bool, u32) = jet::add_32(f(), top()); let (_, y): (bool, u32) = jet::add_32(x, deep()); y } \
+         } } use self::a::b::sum; fn main() { assert!(jet::eq_32(sum(), 6)); }",
+        "mod a { mod inner { pub fn f() {} } pub use self::inner::f; } use crate::a::f; fn main() { f() }",
+        "mod a { fn secret() {} mod child { use crate::a as p; use self::p::secret; } } fn main() {}",
+        "fn f() {} mod a { mod b { use super::super::f; } } fn main() {}",
+    ] {
+        analyze(valid).unwrap();
+    }
+    let above = "`super` cannot go above the crate root";
+    for &(src, expected) in &[
+        ("use super::f; fn main() {}", &[above][..]),
+        ("mod a { use super::super::f; } fn main() {}", &[above]),
+        ("mod a { mod b { use super::super::super::f; } } fn main() {}", &[above]),
+        ("mod m { fn s() {} } mod n { use crate::m::s; use self::s as a; pub mod d { pub use super::s; } } use crate::n::d::s; fn main() { s(); }", &["Item `s` is private"]),
+        (
+            "mod o { mod a { mod h { pub type W = u16; pub fn g() -> u16 { 1 } } } \
+             mod b { use super::a::h::{W, g}; fn c() { let w: W = g(); let _: bool = w; } } \
+             use self::a::h::W as SW; fn cs() { let w: SW = 1; let _: bool = w; } } fn main() {}",
+            &[
+                "Module `h` is private", "Expected expression of type `bool`, found type `u16`",
+                "Module `h` is private", "Expected expression of type `bool`, found type `u16`",
+            ],
+        ),
+    ] {
+        assert_errors(src, expected);
+    }
+}

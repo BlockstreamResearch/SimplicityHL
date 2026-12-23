@@ -76,6 +76,7 @@ coverage! {
     PrivateItem => Tested,
     PrivateItemReexported => Tested,
     MissingCrateKeyword => Tested,
+    SuperAboveCrateRoot => Tested,
     MainNoInputs => Tested,
     MainNoOutput => Tested,
     MainRequired => Tested,

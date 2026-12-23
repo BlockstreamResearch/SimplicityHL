@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use chumsky::input::ValueInput;
@@ -149,18 +150,32 @@ impl ChumskyParse for UseDecl {
             .or_not()
             .map(Option::unwrap_or_default);
 
-        let root = select! {
-            Token::Crate => PathRoot::Crate,
-            Token::Ident(ident) => PathRoot::Other(Identifier::from_str_unchecked(ident)),
-        }
+        let double_colon = just(Token::DoubleColon);
+        let supers = just(Token::Super)
+            .then_ignore(double_colon.clone())
+            .ignore_then(
+                just(Token::Super)
+                    .then_ignore(double_colon.clone())
+                    .repeated()
+                    .count(),
+            )
+            .map(|extra| PathRoot::Super(NonZeroUsize::MIN.saturating_add(extra)));
+        let root = choice((
+            select! {
+                Token::Crate => PathRoot::Crate,
+                Token::SelfLower => PathRoot::Current,
+                Token::Ident(ident) => PathRoot::Other(Identifier::from_str_unchecked(ident)),
+            }
+            .then_ignore(double_colon.clone()),
+            supers,
+        ))
         .labelled("path root");
 
         // A path of the root alone is valid, as in `crate::item`.
         let path = root
-            .then_ignore(just(Token::DoubleColon))
             .then(
                 Identifier::parser()
-                    .then_ignore(just(Token::DoubleColon))
+                    .then_ignore(double_colon)
                     .repeated()
                     .collect::<Vec<_>>(),
             )
