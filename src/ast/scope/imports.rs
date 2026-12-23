@@ -141,12 +141,15 @@ pub(super) fn resolve(
 ) -> (ModuleTree, Vec<Diagnostic>) {
     let mut resolver = ImportResolver::new(tree, uses);
     resolver.run();
-    let ImportResolver { tree, uses, .. } = resolver;
+    let ImportResolver { mut tree, uses, .. } = resolver;
 
     let report = unresolved::explain(&tree, &uses);
     let mut errors = tree.duplicate_errors();
     for (decl, error) in report.errors {
         errors.push(error.with_span(*decl.span()));
+    }
+    for slot in report.failed {
+        tree.mark_failed(slot);
     }
     (tree, errors)
 }

@@ -20,6 +20,8 @@ use super::wait_graph::WaitGraph;
 pub(super) struct Report<'a> {
     /// Each error with the `use` that it belongs to, in source order.
     pub(super) errors: Vec<(&'a parse::UseDecl, Error)>,
+    /// The names that one of `errors` left unbound, directly or through other imports.
+    pub(super) failed: Vec<Slot<'a>>,
 }
 
 pub(super) fn explain<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> Report<'a> {
@@ -77,11 +79,19 @@ pub(super) fn explain<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> Report<'a
         }
     }
 
+    let reported = graph.nodes().filter(|&node| explained[node]);
+    let is_failed = graph.dependents(build.failed.iter().copied().chain(reported));
+
     errors.sort_by_key(|&(id, _)| id);
     Report {
         errors: errors
             .into_iter()
             .map(|(id, error)| (uses[id.use_index].decl, error))
+            .collect(),
+        failed: graph
+            .nodes()
+            .filter(|&node| is_failed[node])
+            .filter_map(|node| graph.slot_at(node))
             .collect(),
     }
 }

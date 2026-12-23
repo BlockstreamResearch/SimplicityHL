@@ -26,7 +26,7 @@ use crate::TemplateProgramWitness;
 
 use self::definitions::{Definitions, FunctionId, Pending, TypeId};
 use self::locals::Locals;
-use self::modules::{Collected, Declaration, ModuleId, ModuleTree};
+use self::modules::{Collected, Declaration, ModuleId, ModuleTree, Unbound};
 pub(super) use self::modules::{ModuleItem, ProgramItems};
 pub(super) use self::program_inputs::ProgramInputs;
 use super::recovery::{mentions_never, Failure};
@@ -43,16 +43,13 @@ pub(super) struct ProgramAnalysis {
 
 impl ProgramAnalysis {
     /// Collect the modules and definitions of `program` and resolve its imports.
-    /// Fails with every name bound twice and every import that cannot be resolved.
+    /// The errors of duplicate names and imports are kept, so that analysis continues.
     pub(super) fn for_program<'a>(
         program: &'a parse::Program,
         jet_hinter: Box<dyn JetHinter>,
-    ) -> Result<(Self, ProgramItems<'a>), Vec<Diagnostic>> {
+    ) -> (Self, ProgramItems<'a>) {
         let collected = Collected::new(program);
         let (modules, errors) = imports::resolve(collected.tree, collected.uses);
-        if !errors.is_empty() {
-            return Err(errors);
-        }
 
         let analysis = Self {
             modules,
@@ -61,7 +58,7 @@ impl ProgramAnalysis {
             diagnostics: errors,
             jet_hinter,
         };
-        Ok((analysis, collected.items))
+        (analysis, collected.items)
     }
 
     /// Each declaration sees earlier definitions and starts with fresh locals.
@@ -117,18 +114,6 @@ struct ModuleView<'a> {
     module: ModuleId,
     modules: &'a ModuleTree,
     definitions: &'a Definitions,
-}
-
-impl<'a> ModuleView<'a> {
-    fn get_alias(self, name: &AliasName) -> Option<&'a ResolvedType> {
-        let id = self.modules.type_id(self.module, name.as_str())?;
-        self.definitions.ty(id)
-    }
-
-    fn get_function(self, name: &FunctionName) -> Option<&'a CustomFunction> {
-        let id = self.modules.function_id(self.module, name.as_str())?;
-        self.definitions.function(id)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -249,23 +234,35 @@ impl<'a> Scope<'a> {
     }
 
     pub(super) fn get_alias(&self, name: &AliasName) -> Result<ResolvedType, Error> {
-        self.kind
-            .module()
-            .and_then(|view| view.get_alias(name))
-            .cloned()
-            .ok_or_else(|| Error::UndefinedAlias { name: name.clone() })
+        let undefined = || Error::UndefinedAlias { name: name.clone() };
+        let view = self.kind.module().ok_or_else(undefined)?;
+        match view.modules.type_id(view.module, name.as_str()) {
+            Ok(id) => view.definitions.ty(id).cloned().ok_or_else(undefined),
+            Err(Unbound::Failed) => Ok(ResolvedType::never()),
+            Err(Unbound::Missing) => Err(undefined()),
+        }
     }
 
     pub(super) fn resolve(&self, ty: &AliasedType) -> Result<ResolvedType, Error> {
         ty.resolve(|name| self.get_alias(name))
     }
 
-    pub(super) fn get_function(&self, name: &FunctionName) -> Result<CustomFunction, Error> {
-        self.kind
-            .module()
-            .and_then(|view| view.get_function(name))
-            .cloned()
-            .ok_or_else(|| Error::FunctionUndefined { name: name.clone() })
+    pub(super) fn get_function(
+        &self,
+        name: &FunctionName,
+        span: impl Into<Span>,
+    ) -> Result<CustomFunction, Failure> {
+        let span = span.into();
+        let undefined = || {
+            let error = Error::FunctionUndefined { name: name.clone() };
+            Failure::New(error.with_span(span))
+        };
+        let view = self.kind.module().ok_or_else(undefined)?;
+        match view.modules.function_id(view.module, name.as_str()) {
+            Ok(id) => view.definitions.function(id).cloned().ok_or_else(undefined),
+            Err(Unbound::Failed) => Err(Failure::Reported),
+            Err(Unbound::Missing) => Err(undefined()),
+        }
     }
 
     /// Insert a variable into the current block.
@@ -280,7 +277,8 @@ impl<'a> Scope<'a> {
 
     /// Resolve a type, reporting every undefined alias and replacing it with `!`.
     ///
-    /// Analysis creates `!` only here and for a broken enum, so every `!` has a reported error.
+    /// Analysis creates `!` only here, for a broken enum, and for a name that a failed import
+    /// or a duplicate left unbound, so every `!` has a reported error.
     pub(super) fn resolve_or_never(
         &mut self,
         ty: &AliasedType,

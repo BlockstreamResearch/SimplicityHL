@@ -1,7 +1,7 @@
 //! The modules of a program and the names that each of them binds.
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::driver::{CRATE_STR, MAIN_STR};
@@ -150,6 +150,15 @@ struct Names {
     bound: HashMap<Arc<str>, Binding>,
     /// The bindings that lost to the one in `bound`.
     duplicates: HashMap<Arc<str>, Vec<Binding>>,
+    /// The names that a reported error left without a definition.
+    failed: HashSet<Arc<str>>,
+}
+
+/// Why a name has no definition of the wanted kind.
+pub(super) enum Unbound {
+    /// An error that explains it is already reported.
+    Failed,
+    Missing,
 }
 
 struct ModuleScope {
@@ -243,6 +252,10 @@ impl ModuleTree {
                 true
             }
             Entry::Occupied(_) => {
+                // A type can lose its name to a module, which is reported as a duplicate.
+                if matches!(binding.def, Def::Type(_)) {
+                    names.failed.insert(Arc::clone(name));
+                }
                 let duplicates = names.duplicates.entry(Arc::clone(name)).or_default();
                 duplicates.push(binding);
                 false
@@ -279,17 +292,26 @@ impl ModuleTree {
         errors
     }
 
-    pub(super) fn function_id(&self, module: ModuleId, name: &str) -> Option<FunctionId> {
-        match self.modules[module.0].functions.bound.get(name)?.def {
-            Def::Function(id) => Some(id),
-            Def::Module(_) | Def::Type(_) => None,
+    pub(super) fn mark_failed(&mut self, slot: Slot<'_>) {
+        let names = self.modules[slot.module.0].names_mut(slot.namespace);
+        names.failed.insert(Arc::clone(slot.name));
+    }
+
+    pub(super) fn function_id(&self, module: ModuleId, name: &str) -> Result<FunctionId, Unbound> {
+        let names = &self.modules[module.0].functions;
+        match names.bound.get(name).map(|binding| binding.def) {
+            Some(Def::Function(id)) => Ok(id),
+            _ if names.failed.contains(name) => Err(Unbound::Failed),
+            _ => Err(Unbound::Missing),
         }
     }
 
-    pub(super) fn type_id(&self, module: ModuleId, name: &str) -> Option<TypeId> {
-        match self.modules[module.0].types.bound.get(name)?.def {
-            Def::Type(id) => Some(id),
-            Def::Module(_) | Def::Function(_) => None,
+    pub(super) fn type_id(&self, module: ModuleId, name: &str) -> Result<TypeId, Unbound> {
+        let names = &self.modules[module.0].types;
+        match names.bound.get(name).map(|binding| binding.def) {
+            Some(Def::Type(id)) => Ok(id),
+            _ if names.failed.contains(name) => Err(Unbound::Failed),
+            _ => Err(Unbound::Missing),
         }
     }
 }

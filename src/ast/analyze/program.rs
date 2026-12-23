@@ -48,13 +48,7 @@ impl Program {
         jet_hinter: Box<dyn JetHinter>,
         diagnostics: &mut DiagnosticManager,
     ) -> Option<Self> {
-        let (mut analysis, items) = match ProgramAnalysis::for_program(from, jet_hinter) {
-            Ok(resolved) => resolved,
-            Err(errors) => {
-                diagnostics.extend(errors);
-                return None;
-            }
-        };
+        let (mut analysis, items) = ProgramAnalysis::for_program(from, jet_hinter);
         let main = Self::analyze_declarations(from, items, &mut analysis);
         analysis.try_into_program(main, diagnostics)
     }
