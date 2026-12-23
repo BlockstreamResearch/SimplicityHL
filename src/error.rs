@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chumsky::error::Error as ChumskyError;
@@ -922,6 +923,28 @@ pub enum Error {
     ModuleFileNotLoaded {
         name: ModuleName,
     },
+    ModuleFileNotFound {
+        name: ModuleName,
+        /// The two candidate file paths for the module.
+        file: PathBuf,
+        mod_file: PathBuf,
+    },
+    ModuleFileAmbiguous {
+        name: ModuleName,
+        file: PathBuf,
+        mod_file: PathBuf,
+    },
+    ModuleFileOutsideCrate {
+        path: PathBuf,
+        crate_dir: PathBuf,
+    },
+    ModuleFileLoadedTwice {
+        path: PathBuf,
+    },
+    ModuleFileReadFailed {
+        path: PathBuf,
+        reason: String,
+    },
     ImportCycle {
         /// The names along the cycle, as `crate::a::f`.
         /// Each can only be bound by an import of the next one, and the last repeats the first.
@@ -1183,6 +1206,26 @@ impl fmt::Display for Error {
             Error::ModuleFileNotLoaded { name } => write!(
                 f,
                 "Module `{name}` is declared as a file (`mod {name};`), but this program is compiled from a single source string. Write the module inline with `mod {name} {{ ... }}`, or compile the file with `simc`",
+            ),
+            Error::ModuleFileNotFound { name, file, mod_file } => write!(
+                f,
+                "File for module `{name}` not found: expected `{}` or `{}`", file.display(), mod_file.display(),
+            ),
+            Error::ModuleFileAmbiguous { name, file, mod_file } => write!(
+                f,
+                "Module `{name}` has two files, `{}` and `{}`; remove one of them", file.display(), mod_file.display(),
+            ),
+            Error::ModuleFileOutsideCrate { path, crate_dir } => write!(
+                f,
+                "Module file `{}` resolves outside the crate directory `{}`", path.display(), crate_dir.display(),
+            ),
+            Error::ModuleFileLoadedTwice { path } => write!(
+                f,
+                "File `{}` is already part of the crate; a file can be loaded only once", path.display(),
+            ),
+            Error::ModuleFileReadFailed { path, reason } => write!(
+                f,
+                "Failed to read module file `{}`: {reason}", path.display(),
             ),
             Error::ImportCycle { names } => write!(
                 f,

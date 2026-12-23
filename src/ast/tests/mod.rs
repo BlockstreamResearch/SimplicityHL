@@ -33,8 +33,8 @@ pub(super) fn analyze_multifile(files: Vec<(&str, &str)>) -> Result<(), String> 
         Box::new(ElementsJetHinter),
         &mut diagnostics,
     ) {
-        Some(_) => Ok(()),
-        None => Err(diagnostics
+        Some(_) if !diagnostics.has_errors() => Ok(()),
+        _ => Err(diagnostics
             .diagnostics()
             .iter()
             .map(ToString::to_string)

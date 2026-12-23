@@ -9,9 +9,12 @@ simc ">=0.6.0";
 It is an optional fail-fast check: if the running compiler does not satisfy the
 declared [SemVer](https://semver.org) range, compilation stops with a clear message
 before lexing — even when the rest of the file is written for a newer language
-version. Without a directive the file still compiles and `simc` prints a warning.
-The directive must be the first non-comment item, at most once per file; `simc` is
-a reserved keyword.
+version. The compiler checks directives in the entry file and every module file
+it loads. Files without a directive still compile. `simc` warns only when the
+entry file omits the directive.
+
+The directive must be the first non-comment item and may appear at most once
+per file. The keyword `simc` is reserved.
 
 Range versions are plain `x.y.z` numbers: pre-release tags are not allowed in a
 directive, and a pre-release compiler (e.g. `0.6.0-rc.2`) counts as its base

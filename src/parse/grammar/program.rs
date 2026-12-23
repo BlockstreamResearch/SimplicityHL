@@ -267,7 +267,6 @@ impl Module {
                 span: e.span(),
             })
             .validate(|module, _, emit| {
-                // TODO: Enums may only be declared at the top level of a file (done so to reduce scope of the PR).
                 // The bare name is the enum's identity in the ABI, and a module path would obscure it.
                 // Direct children suffice. Nested modules validate their own items.
                 for item in module.items() {
@@ -276,7 +275,7 @@ impl Module {
                             Error::Grammar {
                                 msg: format!(
                                     "enum `{}` is declared inside `mod {}`; enums may \
-                                     only be declared at the top level of a file",
+                                     only be declared at the top level of the crate root file",
                                     decl.name(),
                                     module.name
                                 ),

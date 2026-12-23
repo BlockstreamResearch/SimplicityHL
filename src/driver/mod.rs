@@ -2,7 +2,7 @@
 //! The `driver` module is responsible for loading a program from its root file.
 //!
 //! Our compiler operates in a strict pipeline: `Lexer -> Parser -> Driver -> AST`.
-//! The driver parses the root file. Semantic analysis checks the entry point.
+//! The driver parses the root file and every module file it declares. Semantic analysis checks the entry point.
 //!
 //! # Architecture
 //!
@@ -15,15 +15,20 @@
 //! ## The Crate
 //!
 //! The entry file is the root of a module tree.
+//! A `mod x;` declaration loads the file for module `x`.
 //! A `use` only names what the tree holds and never loads a file.
+
+mod module_files;
 
 #[cfg(test)]
 mod version_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::error::DiagnosticManager;
+use crate::error::{Diagnostic, DiagnosticManager, Error};
 use crate::parse::{self, ParseFromStrWithErrors};
 use crate::source::{CanonPath, CanonSourceFile};
 use crate::unstable::UnstableFeatures;
@@ -107,37 +112,71 @@ impl SourceMap {
     }
 }
 
-/// Loads the root file of a crate and builds one `Program` that the semantic analyzer can process.
-pub(crate) struct CrateLoader;
+/// The result of loading the entry file and its declared modules.
+pub(crate) struct LoadedCrate {
+    /// A failed module file leaves a partial program that analysis can still check.
+    /// Only a failure to parse the entry file leaves no program.
+    pub program: Option<parse::Program>,
+    pub diagnostics: DiagnosticManager,
+    /// Analysis reports duplicate names itself. Flattening needs these errors instead.
+    pub skipped_duplicates: Vec<Diagnostic>,
+}
 
-impl CrateLoader {
-    /// Compile a crate into a single `parse::Program`.
-    ///
-    /// The returned [`DiagnosticManager`] has its [`SourceMap`] attached and is ready to render.
-    ///
-    /// # Arguments
-    ///
-    /// * `root_source` - The root file of the crate.
-    /// * `unstable_features` - Feature gates active for this compilation
-    ///
-    /// # Returns
-    ///
-    /// * `(Some(program), diagnostics)` if the program can be analyzed.
-    ///   `diagnostics` may hold warnings.
-    /// * `(None, diagnostics)` if an error was reported.
+pub(crate) struct CrateLoader<'a> {
+    sources: SourceMap,
+    // The identity of each loaded file, from `file_identity`.
+    loaded_files: HashSet<(u64, u64)>,
+    // The caller supplies the entry text, so inline modules need no directory.
+    // Report a directory error only when a `mod x;` needs to load a file.
+    crate_dir: Result<CanonPath, Error>,
+    unstable_features: &'a UnstableFeatures,
+    diagnostics: DiagnosticManager,
+    skipped_duplicates: Vec<Diagnostic>,
+    /// Exact directory entries by path relative to the crate directory.
+    listings: HashMap<PathBuf, HashSet<OsString>>,
+}
+
+impl<'a> CrateLoader<'a> {
     pub fn build_program(
         root_source: CanonSourceFile,
-        unstable_features: &UnstableFeatures,
-    ) -> (Option<parse::Program>, DiagnosticManager) {
-        let mut diagnostics = DiagnosticManager::default();
+        unstable_features: &'a UnstableFeatures,
+    ) -> LoadedCrate {
+        let root_path = root_source.name().as_path();
+        let crate_dir = match root_path.parent() {
+            Some(dir) => CanonPath::canonicalize_io(dir)
+                .map_err(|error| module_files::read_failed(dir.to_path_buf(), error)),
+            None => Err(Error::ModuleFileReadFailed {
+                path: root_path.to_path_buf(),
+                reason: "crate root file has no parent directory".into(),
+            }),
+        };
+        let root_identity = module_files::file_identity(root_path).ok().flatten();
+        let root_content = root_source.content();
+        let mut loader = Self {
+            sources: SourceMap::with_source(root_source),
+            loaded_files: root_identity.into_iter().collect(),
+            crate_dir,
+            unstable_features,
+            diagnostics: DiagnosticManager::default(),
+            skipped_duplicates: Vec::new(),
+            listings: HashMap::new(),
+        };
         let program = parse::Program::parse_from_str_with_errors(
             MAIN_MODULE,
-            &root_source.content(),
+            &root_content,
             unstable_features,
-            &mut diagnostics,
-        );
-        diagnostics.with_sources(SourceMap::with_source(root_source));
-        (program, diagnostics)
+            &mut loader.diagnostics,
+        )
+        .map(|program| {
+            let items = loader.load_module_files(program.items(), Path::new(""));
+            parse::Program::new(items, *program.as_ref())
+        });
+        loader.diagnostics.with_sources(loader.sources);
+        LoadedCrate {
+            program,
+            diagnostics: loader.diagnostics,
+            skipped_duplicates: loader.skipped_duplicates,
+        }
     }
 }
 
@@ -164,6 +203,7 @@ pub(crate) mod tests {
         }
         let root_source = root_source.expect("main.simf must be defined in file list");
 
-        CrateLoader::build_program(root_source, &UnstableFeatures::all())
+        let loaded = CrateLoader::build_program(root_source, &UnstableFeatures::all());
+        (loaded.program, loaded.diagnostics)
     }
 }

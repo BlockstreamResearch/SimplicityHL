@@ -110,9 +110,13 @@ impl CanonPath {
     pub fn canonicalize(path: &Path) -> Result<Self, String> {
         // We use `map_err` here to intercept the generic OS error and enrich
         // it with the specific path that failed
-        let canon_path = std::fs::canonicalize(path)
-            .map_err(|err| format!("Failed to find path '{}': {}", path.display(), err))?;
+        Self::canonicalize_io(path)
+            .map_err(|err| format!("Failed to find path '{}': {}", path.display(), err))
+    }
 
+    /// Canonicalize `path`, preserving the underlying [`std::io::Error`].
+    pub(crate) fn canonicalize_io(path: &Path) -> std::io::Result<Self> {
+        let canon_path = std::fs::canonicalize(path)?;
         Ok(Self(Arc::from(canon_path.as_path())))
     }
 

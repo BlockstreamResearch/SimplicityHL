@@ -1066,6 +1066,15 @@ impl Module {
     pub fn span(&self) -> &Span {
         &self.span
     }
+
+    pub(crate) fn with_body(&self, body: ModuleBody) -> Self {
+        Self {
+            visibility: self.visibility,
+            name: self.name.shallow_clone(),
+            body,
+            span: self.span,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

@@ -69,25 +69,33 @@ pub struct TemplateAst {
 }
 
 impl TemplateAst {
-    /// Parses a crate from its root file and flattens it into the source of a single program.
-    /// The text of the root file is the content of `source` as given.
+    /// Flatten a crate by replacing each `mod x;` with `mod x { ... }`.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// The program is not analyzed, so a program that would not compile can still be flattened.
     ///
     /// ## Errors
     ///
-    /// - The file cannot be parsed, its version directive does not accept this
+    /// - A file cannot be parsed, its version directive does not accept this
     ///   compiler, or it uses an unstable feature that is not enabled.
+    /// - A module file cannot be loaded or its declaration was skipped as a duplicate.
     /// - The root file does not define `fn main` at its top level.
     pub fn flatten(
         source: CanonSourceFile,
         unstable_features: &UnstableFeatures,
     ) -> Result<String, DiagnosticManager> {
-        let (program, mut diagnostics) = CrateLoader::build_program(source, unstable_features);
-
-        let Some(resolved_program) = program else {
+        let loaded = CrateLoader::build_program(source, unstable_features);
+        let mut diagnostics = loaded.diagnostics;
+        let (Some(resolved_program), false) = (loaded.program, diagnostics.has_errors()) else {
             return Err(diagnostics);
         };
+
+        if !loaded.skipped_duplicates.is_empty() {
+            diagnostics.extend(loaded.skipped_duplicates);
+            return Err(diagnostics);
+        }
 
         // Flattening skips semantic analysis, including its entry point check.
         if !resolved_program
@@ -105,28 +113,42 @@ impl TemplateAst {
     }
 
     /// Parse the template of a SimplicityHL program from the root file of its crate.
-    /// The text of the root file is the content of `source` as given.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// ## Errors
     ///
-    /// The crate is not a valid SimplicityHL program.
+    /// A module file cannot be loaded or the crate is not a valid SimplicityHL program.
     pub fn from_file(
         source: CanonSourceFile,
         unstable_features: &UnstableFeatures,
         jet_hinter: Box<dyn ast::JetHinter>,
     ) -> Result<Self, DiagnosticManager> {
         let file = source.content();
-        let (program, mut diagnostics) = CrateLoader::build_program(source, unstable_features);
+        let loaded = CrateLoader::build_program(source, unstable_features);
+        Self::from_parsed(file, loaded.program, loaded.diagnostics, jet_hinter)
+    }
 
+    fn from_parsed(
+        file: Arc<str>,
+        program: Option<parse::Program>,
+        mut diagnostics: DiagnosticManager,
+        jet_hinter: Box<dyn ast::JetHinter>,
+    ) -> Result<Self, DiagnosticManager> {
         let Some(resolved_program) = program else {
             return Err(diagnostics);
         };
 
+        // Analyze independent items even if some module files failed to load.
         let Some(simfony) =
             ast::Program::analyze(&resolved_program, jet_hinter.clone_box(), &mut diagnostics)
         else {
             return Err(diagnostics);
         };
+        if diagnostics.has_errors() {
+            return Err(diagnostics);
+        }
 
         Ok(Self {
             simfony,
@@ -159,28 +181,13 @@ impl TemplateAst {
         let mut diagnostics = DiagnosticManager::default();
         let file = s.into();
 
-        let Some(resolved_program) = parse::Program::parse_from_str_with_errors(
+        let program = parse::Program::parse_from_str_with_errors(
             MAIN_MODULE,
             &file,
             unstable_features,
             &mut diagnostics,
-        ) else {
-            return Err(diagnostics);
-        };
-
-        let Some(simfony) =
-            ast::Program::analyze(&resolved_program, jet_hinter.clone_box(), &mut diagnostics)
-        else {
-            return Err(diagnostics);
-        };
-
-        Ok(Self {
-            simfony,
-            file,
-            jet_hinter,
-            diagnostics,
-            resolved_program,
-        })
+        );
+        Self::from_parsed(file, program, diagnostics, jet_hinter)
     }
 
     /// Access the parameters of the program.
@@ -271,7 +278,9 @@ pub struct CompiledProgram {
 
 impl CompiledProgram {
     /// Parse and compile a SimplicityHL program from the root file of its crate.
-    /// The text of the root file is the content of `source` as given.
+    ///
+    /// The compiler uses the entry text in `source` and reads module files
+    /// relative to the entry file's directory.
     ///
     /// ## See
     ///
