@@ -168,7 +168,7 @@ impl<T, E: Into<Error>> WithSpan<T> for Result<T, E> {
 ///
 /// Records *what* went wrong, *where*, and any extra context that helps
 /// the user act on it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Diagnostic {
     /// How the diagnostic is classified for display and exit code.
     severity: Severity,
@@ -228,6 +228,11 @@ impl Diagnostic {
         }
     }
 
+    pub fn with_location(mut self, location: Location) -> Self {
+        self.location = location;
+        self
+    }
+
     pub fn with_secondary(mut self, span: Span, message: impl Into<String>) -> Self {
         self.secondary.push(Label {
             span,
@@ -274,6 +279,20 @@ impl Diagnostic {
     /// Returns the actionable suggestion, if one was set.
     pub fn help(&self) -> &Option<Arc<str>> {
         &self.help
+    }
+
+    fn presentation_key(&self) -> (usize, u8, usize, usize, u8) {
+        let (file_id, location_rank, start, end) = match self.location {
+            Location::Code(span) => (span.file_id, 1, span.start, span.end),
+            Location::File(file_id) => (file_id, 0, 0, 0),
+            Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
+        };
+        let severity_rank = match self.severity {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+        };
+
+        (file_id, location_rank, start, end, severity_rank)
     }
 }
 
@@ -397,7 +416,7 @@ where
 
 /// Collects diagnostics emitted during a single compilation and renders
 /// them against the source files they refer to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct DiagnosticManager {
     diags: Vec<Diagnostic>,
     error_count: usize,
@@ -405,7 +424,7 @@ pub struct DiagnosticManager {
     sources: Option<SourceMap>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct DiagnosticIndex {
     identities: HashSet<String>,
 }
@@ -455,6 +474,12 @@ impl DiagnosticManager {
         &self.diags
     }
 
+    /// Like [`Self::presentation_order`], for callers that keep the diagnostics.
+    pub fn into_diagnostics(mut self) -> Vec<Diagnostic> {
+        self.diags.sort_by_key(Diagnostic::presentation_key);
+        self.diags
+    }
+
     /// Diagnostics in deterministic presentation order.
     /// They are sorted by file, in the order in which the files were loaded,
     /// and then by position in the file.
@@ -462,28 +487,9 @@ impl DiagnosticManager {
     /// The diagnostics about a whole file come before those about its code, and the global ones come last.
     /// Diagnostics at one place keep the order in which they were accepted, errors before warnings.
     pub fn presentation_order(&self) -> Vec<&Diagnostic> {
-        let mut indexed: Vec<_> = self.diags.iter().enumerate().collect();
-        indexed.sort_by_key(|(insertion_index, diag)| {
-            let (file_id, location_rank, start, end) = match diag.location {
-                Location::Code(span) => (span.file_id, 1, span.start, span.end),
-                Location::File(file_id) => (file_id, 0, 0, 0),
-                Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
-            };
-            let severity_rank = match diag.severity {
-                Severity::Error => 0,
-                Severity::Warning => 1,
-            };
-
-            (
-                file_id,
-                location_rank,
-                start,
-                end,
-                severity_rank,
-                *insertion_index,
-            )
-        });
-        indexed.into_iter().map(|(_, diag)| diag).collect()
+        let mut diags: Vec<_> = self.diags.iter().collect();
+        diags.sort_by_key(|diag| diag.presentation_key());
+        diags
     }
 
     pub fn sources(&self) -> Option<&SourceMap> {
@@ -759,7 +765,7 @@ fn severity_prefix(sev: Severity) -> &'static str {
 /// An individual error.
 ///
 /// Records _what_ happened but not where.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Error {
     UnstableFeature {
         feature: UnstableFeature,
@@ -1236,18 +1242,20 @@ mod tests {
     fn exact_identity_deduplicates_diagnostics() {
         let mut manager = DiagnosticManager::new();
         let span = Span::new(0, 4..8);
-        let duplicate = Diagnostic::new(
-            Error::CannotParse {
-                msg: "same".to_owned(),
-            },
-            span,
-        )
-        .with_secondary(Span::new(0, 0..2), "origin")
-        .with_note("note")
-        .with_help("help");
+        let duplicate = || {
+            Diagnostic::new(
+                Error::CannotParse {
+                    msg: "same".to_owned(),
+                },
+                span,
+            )
+            .with_secondary(Span::new(0, 0..2), "origin")
+            .with_note("note")
+            .with_help("help")
+        };
 
-        manager.push(duplicate.clone());
-        manager.push(duplicate);
+        manager.push(duplicate());
+        manager.push(duplicate());
         assert_eq!(manager.error_count(), 1);
 
         // The same text at a different primary span is a distinct structured identity.
