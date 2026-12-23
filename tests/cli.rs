@@ -1,16 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+const MODULE_TREE: &str = "examples/module_tree/main.simf";
+
 /// Write `content` to a uniquely named `.simf` file in the test temp dir and run
 /// `simc` on it, returning the process output. Used by the version-directive tests
 /// to exercise the real binary on standalone files.
 fn run_simc_on_source(name: &str, content: &str) -> Output {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.simf"));
     std::fs::write(&file, content).expect("failed to write source file");
-    Command::new(env!("CARGO_BIN_EXE_simc"))
-        .arg(file)
-        .output()
-        .expect("failed to run simc")
+    run_simc(file, &[])
 }
 
 /// Write each `(relative path, content)` under a unique temp project root (creating
@@ -26,9 +25,9 @@ fn setup_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
-fn cli_nested_entry_defaults_project_root_to_entry_parent() {
+fn cli_entry_directory_anchors_the_module_tree() {
     let root = setup_project(
-        "nested_entry_default_root",
+        "entry_directory",
         &[
             (
                 "src/main.simf",
@@ -39,66 +38,51 @@ fn cli_nested_entry_defaults_project_root_to_entry_parent() {
                 "simc \"*\";\npub fn helper() -> u32 { 7 }\n",
             ),
             (
-                "utils.simf",
-                "simc \"*\";\npub fn wrong_helper() -> u32 { 0 }\n",
-            ),
-        ],
-    );
-
-    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
-        .arg(root.join("src/main.simf"))
-        .arg("-Z")
-        .arg("imports")
-        .output()
-        .expect("failed to run simc");
-
-    assert!(
-        output.status.success(),
-        "entry-parent default failed\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
-
-#[test]
-fn cli_root_level_entry_keeps_entry_parent_default() {
-    let root = setup_project(
-        "root_level_entry_default",
-        &[
-            (
                 "main.simf",
-                "simc \"*\";\nmod utils;\nuse crate::utils::helper;\nfn main() { helper(); }\n",
+                "simc \"*\"; mod utils; use crate::utils::root_only; fn main() { root_only(); }",
             ),
-            ("utils.simf", "simc \"*\";\npub fn helper() {}\n"),
+            ("utils.simf", "simc \"*\"; pub fn root_only() {}"),
         ],
     );
-
-    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
-        .arg(root.join("main.simf"))
-        .arg("-Z")
-        .arg("imports")
-        .output()
-        .expect("failed to run simc");
-
-    assert!(
-        output.status.success(),
-        "root-level entry failed\nstderr:\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
+    for file in [
+        root.join("main.simf"),
+        root.join("src/main.simf"),
+        MODULE_TREE.into(),
+    ] {
+        let output = run_simc(&file, &[]);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{file:?}: {err}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("CMR:\n"));
+    }
 }
 
 #[test]
-fn cli_import_program_rejected_without_unstable_flag() {
-    let output = run_simc_on_source("import_without_flag", "mod a {}\nfn main() {}\n");
+fn cli_rejects_retired_import_options() {
+    for (args, expected) in [
+        (["-Z", "imports"], "Unknown unstable feature: 'imports'"),
+        (["--dep", "lib=."], "unexpected argument '--dep'"),
+        (
+            ["--project-root", "."],
+            "unexpected argument '--project-root'",
+        ),
+    ] {
+        let output = run_simc(MODULE_TREE, &args);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && err.contains(expected),
+            "{args:?}: {err}"
+        );
+    }
+}
 
+#[test]
+fn cli_help_lists_remaining_unstable_features() {
+    let output = run_simc(MODULE_TREE, &["--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
     assert!(
-        !output.status.success(),
-        "simc must reject an import program without -Z imports"
-    );
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("imports") && stderr.contains("-Z"),
-        "error should name the feature and the flag, got:\n{stderr}"
+        help.contains("enums") && help.contains("raw_hash") && !help.contains("imports"),
+        "{help}"
     );
 }
 
@@ -110,11 +94,7 @@ fn cli_import_program_rejected_without_unstable_flag() {
 fn cli_output_includes_compiler_version() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("output_version.simf");
     std::fs::write(&file, "simc \"*\";\nfn main() {}\n").expect("failed to write source file");
-    let output = Command::new(env!("CARGO_BIN_EXE_simc"))
-        .arg(&file)
-        .arg("--json")
-        .output()
-        .expect("failed to run simc");
+    let output = run_simc(file, &["--json"]);
     assert!(output.status.success(), "simc --json must succeed");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -263,7 +243,6 @@ fn cli_module_file_version_mismatch_rejected() {
 fn run_simc(file: impl AsRef<Path>, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_simc"))
         .arg(file.as_ref())
-        .args(["-Z", "imports"])
         .args(args)
         .output()
         .expect("failed to run simc")

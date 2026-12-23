@@ -160,37 +160,9 @@ fn inline_modules_check_unstable_features() {
 }
 
 #[test]
-fn test_gated_syntax_is_rejected_without_features() {
-    // Real `use`/`mod` syntax: rejected under none() (naming the feature + a
-    // -Z hint), accepted under all(). Delete when `imports` stabilizes.
-    for input in [
-        "use crate::foo::bar;\nfn main() { }",
-        "mod inner { }\nfn main() { }",
-    ] {
-        let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-        assert!(
-            rejected,
-            "gated syntax must be rejected without features (if this feature was \
-                 just stabilized, delete this test):\n{input}"
-        );
-        assert!(
-            error.contains("imports") && error.contains("-Z"),
-            "rejection should name the feature and suggest -Z, got:\n{error}"
-        );
-
-        let (rejected, error) = parse_with(input, &UnstableFeatures::all());
-        assert!(
-            !rejected,
-            "the same syntax must parse with all features enabled:\n{error}"
-        );
-    }
-}
-
-#[test]
-fn test_type_heavy_program_needs_no_features() {
-    // Types are traversed by `RequireFeature` but not gated, so a type-heavy,
-    // import-free program must parse with no features (no false-positive gates).
-    let input = r#"type Alias = u32;
+fn types_and_imports_need_no_features() {
+    let input = r#"mod types { pub type Alias = u32; pub mod inner; }
+use self::types::Alias;
 fn pick(e: Either<u32, u32>) -> u32 {
     match e {
         Left(a: u32) => a,
@@ -203,13 +175,8 @@ fn main() {
     assert!(jet::eq_32(chosen, chosen));
 }
 "#;
-    // `parse_from_str_with_errors` returns `Some` only when no errors were
-    // collected, so a non-rejection already proves there were no gate errors.
     let (rejected, error) = parse_with(input, &UnstableFeatures::none());
-    assert!(
-        !rejected,
-        "type-heavy but import-free program should parse with no features:\n{error}"
-    );
+    assert!(!rejected, "{error}");
 }
 
 #[test]
@@ -358,7 +325,7 @@ fn relative_use_paths_round_trip_and_reject_misplaced_keywords() {
 }
 
 #[test]
-fn module_declarations_round_trip_and_feature_gate() {
+fn module_declarations_round_trip() {
     let source = "mod a;\npub mod b;\nmod c {\n    pub mod d;\n}\n";
     let program = Program::parse_from_str(source).unwrap();
     assert_eq!(program.to_string(), source);
@@ -369,7 +336,5 @@ fn module_declarations_round_trip_and_feature_gate() {
         (m.body(), m.items().is_empty()),
         (&parse::ModuleBody::File, true)
     );
-    let (rejected, error) = parse_with("mod a; fn main() {}", &UnstableFeatures::none());
-    assert!(rejected && error.contains("-Z imports"), "{error}");
     assert!(Program::parse_from_str("mod a fn main() {}").is_err());
 }

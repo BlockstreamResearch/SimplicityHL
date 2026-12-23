@@ -622,38 +622,29 @@ pub(crate) mod tests {
 
     pub(crate) const MAIN: &str = "main.simf";
 
-    pub(crate) fn flatten_template_file(prog_path: &Path) -> String {
+    /// Compare the crate and its flattened form with and without debug symbols.
+    pub fn flatten_and_check_cmr(prog_path: &Path, features: &UnstableFeatures) -> String {
         let program_text = std::fs::read_to_string(prog_path).unwrap();
         let source = CanonSourceFile::new(
             CanonPath::canonicalize(prog_path).unwrap(),
             Arc::from(program_text),
         );
 
-        match TemplateAst::flatten(source, &UnstableFeatures::all()) {
-            Ok(single_file) => single_file,
-            Err(error) => panic!("{}", &error),
-        }
-    }
-
-    pub(crate) fn assert_flattened_cmr(prog_path: &Path, flattened: &str) {
-        let program_text = std::fs::read_to_string(prog_path).unwrap();
-        let source = CanonSourceFile::new(
-            CanonPath::canonicalize(prog_path).unwrap(),
-            Arc::from(program_text),
-        );
+        let flattened = TemplateAst::flatten(source.clone(), features)
+            .unwrap_or_else(|error| panic!("{error}"));
 
         for debug_symbols in [false, true] {
             let files = CompiledProgram::from_file(
                 source.clone(),
-                &UnstableFeatures::all(),
+                features,
                 Arguments::default(),
                 debug_symbols,
                 Box::new(ElementsJetHinter::new()),
             )
             .unwrap();
             let single = CompiledProgram::new_with_unstable(
-                flattened,
-                &UnstableFeatures::all(),
+                flattened.as_str(),
+                features,
                 Arguments::default(),
                 debug_symbols,
                 Box::new(ElementsJetHinter::new()),
@@ -666,6 +657,7 @@ pub(crate) mod tests {
                 "debug symbols: {debug_symbols}\n{flattened}"
             );
         }
+        flattened
     }
 
     pub(crate) struct TestCase<T> {
@@ -919,7 +911,7 @@ pub(crate) mod tests {
     /// Compile and run the program in the file `main.simf` of the directory `root_path`.
     pub(crate) fn run_main_file_test(root_path: &str) {
         let main_path = PathBuf::from(root_path).join(MAIN);
-        TestCase::program_file_with_unstable(main_path, UnstableFeatures::all())
+        TestCase::program_file(main_path)
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
     }
@@ -927,7 +919,7 @@ pub(crate) mod tests {
     /// Compile and run the crate whose root is `main.simf` in `root_path`.
     pub(crate) fn run_crate_test(root_path: &str) {
         let main_path = PathBuf::from(root_path).join(MAIN);
-        TestCase::program_crate_with_unstable(main_path, UnstableFeatures::all())
+        TestCase::program_crate_with_unstable(main_path, UnstableFeatures::none())
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
     }
@@ -941,8 +933,7 @@ pub(crate) mod tests {
     fn module_tree() {
         run_crate_test("./examples/module_tree");
         let main = Path::new("./examples/module_tree/main.simf");
-        let flattened = flatten_template_file(main);
-        assert_flattened_cmr(main, &flattened);
+        let flattened = flatten_and_check_cmr(main, &UnstableFeatures::none());
         assert!(flattened.contains("mod math {\n    mod ops {") && !flattened.contains("mod ops;"));
     }
 
@@ -961,7 +952,7 @@ pub(crate) mod tests {
 
         let main_path = root.join(MAIN);
 
-        TestCase::<TemplateAst>::template_crate_with_unstable(&main_path, UnstableFeatures::all())
+        TestCase::<TemplateAst>::template_crate_with_unstable(&main_path, UnstableFeatures::none())
             .with_arguments(Arguments::default())
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
@@ -982,6 +973,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn flatten_checks_enum_construction_in_module_files() {
+        // Only the child uses enum syntax. Flattening does not need to resolve E.
+        let child = ("a.simf", "fn f() -> E { E::A }");
+        let (_ws, src) = crate_src("module_enum", "mod a; fn main() {}", &[child]);
+        let err = TemplateAst::flatten(src.clone(), &UnstableFeatures::none()).unwrap_err();
+        assert!(err.to_string().contains("-Z enums"), "{err}");
+        TemplateAst::flatten(src, &UnstableFeatures::new([UnstableFeature::Enums])).unwrap();
+    }
+
+    #[test]
     fn child_file_debug_symbols_resolve_from_child_source() {
         use std::{cell::RefCell, rc::Rc};
 
@@ -992,7 +993,7 @@ pub(crate) mod tests {
         assert!(main.get(off..off + needle.len()) != Some(needle));
 
         let (_ws, src) = crate_src("child_debug_symbols", main, &[("child.simf", child)]);
-        let (feat, args) = (UnstableFeatures::all(), Arguments::default());
+        let (feat, args) = (UnstableFeatures::none(), Arguments::default());
         let elem = || Box::new(ElementsJetHinter::new());
         let prog = CompiledProgram::from_file(src, &feat, args, true, elem()).unwrap();
         let sat = prog.satisfy(WitnessValues::default()).unwrap();
@@ -1028,9 +1029,18 @@ pub(crate) mod tests {
 
     #[test]
     fn modules() {
-        TestCase::program_file_with_unstable("./examples/modules.simf", UnstableFeatures::all())
+        TestCase::program_file("./examples/modules.simf")
             .with_witness_values(WitnessValues::default())
             .assert_run_success();
+    }
+
+    #[test]
+    fn relative_imports_compile_by_default() {
+        let source = "fn main() { check(); } use self::a::check;
+            mod a { pub fn check() { assert!(ok()); } use super::ok; }
+            fn ok() -> bool { true }";
+        let jets = Box::new(ElementsJetHinter::new());
+        CompiledProgram::new(source, Arguments::default(), false, jets).unwrap();
     }
 
     #[test]
@@ -2001,7 +2011,7 @@ mod error_tests {
 
         let err = TemplateAst::from_file(
             source_file(&main),
-            &UnstableFeatures::all(),
+            &UnstableFeatures::none(),
             Box::new(ElementsJetHinter::new()),
         )
         .expect_err("`fn main` of a module must not be accepted");
@@ -2014,7 +2024,7 @@ mod error_tests {
             error::Location::Code(span) if span.to_slice(source) == Some("fn main() { missing }")
         ));
         assert!(matches!(errors[2].error(), Error::UndefinedVariable { .. }));
-        assert!(TemplateAst::flatten(source_file(&main), &UnstableFeatures::all()).is_err());
+        assert!(TemplateAst::flatten(source_file(&main), &UnstableFeatures::none()).is_err());
     }
 }
 
@@ -2022,7 +2032,7 @@ mod error_tests {
 mod flatten_tests {
     use std::path::PathBuf;
 
-    use super::tests::{assert_flattened_cmr, flatten_template_file, MAIN};
+    use super::tests::{flatten_and_check_cmr, MAIN};
     use super::*;
 
     use crate::test_utils::{canon, TempWorkspace};
@@ -2048,10 +2058,8 @@ mod flatten_tests {
         }
 
         /// The flattened program, which must compile to the same program as the files.
-        fn flatten(&self) -> String {
-            let flattened = flatten_template_file(&self.main);
-            assert_flattened_cmr(&self.main, &flattened);
-            flattened
+        fn flatten(&self, features: &UnstableFeatures) -> String {
+            flatten_and_check_cmr(&self.main, features)
         }
 
         fn source(&self) -> CanonSourceFile {
@@ -2100,13 +2108,14 @@ mod flatten_tests {
             ("math/ops.simf", "use crate::module::add; pub fn double(x: u32) -> u32 { dbg!(add(x, x)) }"),
             ("fees/tax.simf", "use crate::math::double; use super::super::module::add; pub fn with_tax(x: u32) -> u32 { add(double(x), 1) }"),
         ];
-        let flat = Project::new("flatten_tree", &files).flatten();
+        let feat = UnstableFeatures::none();
+        let flat = Project::new("flatten_tree", &files).flatten(&feat);
         assert!(
             flat.contains("\nmod math {\n    mod ops {")
                 && flat.contains("\nmod fees {\n    pub mod tax {")
                 && !flat.contains("mod ops;")
         );
-        let again = Project::new("flatten_tree_again", &[(MAIN, &flat)]).flatten();
+        let again = Project::new("flatten_tree_again", &[(MAIN, &flat)]).flatten(&feat);
         assert_eq!(flat, again);
 
         let spaced_files = [
@@ -2119,13 +2128,12 @@ mod flatten_tests {
                  fn main() { assert!(jet::eq_32(f(), g())); assert!(jet::eq_32(g(), h())); }",
             ),
         ];
-        let spaced_flat = Project::new("flatten_spaced_prefix", &spaced_files).flatten();
+        let spaced_flat = Project::new("flatten_spaced_prefix", &spaced_files).flatten(&feat);
         assert_eq!(
             spaced_flat,
-            Project::new("flatten_spaced_again", &[(MAIN, &spaced_flat)]).flatten()
+            Project::new("flatten_spaced_again", &[(MAIN, &spaced_flat)]).flatten(&feat)
         );
 
-        let feat = UnstableFeatures::all();
         let err_of = |p: &Project| {
             let h = Box::new(ast::ElementsJetHinter::new());
             TemplateAst::from_file(p.source(), &feat, h).unwrap_err()
@@ -2147,17 +2155,18 @@ mod flatten_tests {
 
     #[test]
     fn flattening_preserves_enum_aliases_and_witness_types() {
+        let feat = UnstableFeatures::new([UnstableFeature::Enums]);
         // Printing `witness::A` would introduce a witness into a program with none.
         let main =
             "pub enum E { A, B } use crate::E as witness; fn main() { let _: E = witness ::A; }";
-        Project::new("flatten_enum_alias", &[(MAIN, main)]).flatten();
+        Project::new("flatten_enum_alias", &[(MAIN, main)]).flatten(&feat);
 
         let main = "pub enum E { A, B } mod child; use crate::child::choose; use crate::E as jet;
             fn main() {
                 let _: E = match witness::CHOICE { jet ::A => choose(), jet ::B => jet ::A, };
             }";
         let child = "use super::E as param; pub fn choose() -> param { param ::B }";
-        Project::new("flatten_enum_match", &[(MAIN, main), ("child.simf", child)]).flatten();
+        Project::new("flatten_enum_match", &[(MAIN, main), ("child.simf", child)]).flatten(&feat);
     }
 
     #[test]
@@ -2166,8 +2175,9 @@ mod flatten_tests {
             mod a { pub mod b { pub fn f() -> u32 { 1 } } use crate::a::b::f; pub fn g() -> u32 { f() } }
             use crate::a::g;
             fn main() { assert!(jet::eq_32(g(), 1)); }";
-        let once = Project::new("flatten_once", &[(MAIN, source)]).flatten();
-        let twice = Project::new("flatten_twice", &[(MAIN, &once)]).flatten();
+        let feat = UnstableFeatures::new([UnstableFeature::Enums]);
+        let once = Project::new("flatten_once", &[(MAIN, source)]).flatten(&feat);
+        let twice = Project::new("flatten_twice", &[(MAIN, &once)]).flatten(&feat);
         assert_eq!(once, twice);
     }
 }

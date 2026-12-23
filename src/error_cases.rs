@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! // error: ExpressionTypeMismatch
-//! // flags: enums imports
+//! // flags: enums raw_hash
 //! ```
 //!
 //! A case may have `<name>.args` and `<name>.wit` files next to it. A missing

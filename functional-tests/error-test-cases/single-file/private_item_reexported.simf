@@ -1,5 +1,4 @@
 // error: PrivateItemReexported
-// flags: imports
 mod a {
     fn secret() {}
 

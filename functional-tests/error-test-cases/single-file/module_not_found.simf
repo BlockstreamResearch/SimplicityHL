@@ -1,5 +1,4 @@
 // error: ModuleNotFound
-// flags: imports
 mod a {}
 use crate::a::b::f;
 fn main() {}

@@ -12,7 +12,7 @@ simc ">=0.10.0";
  * flag for any new unstable feature:
  *
  *     simc fixtures/kitchen_sink.simf -a fixtures/kitchen_sink.args \
- *         -w fixtures/kitchen_sink.wit -Z imports -Z enums -Z raw_hash \
+ *         -w fixtures/kitchen_sink.wit -Z enums -Z raw_hash \
  *         --debug --json | jq '{program, witness}' > test-data/kitchen_sink.json
  *
  * `--debug` is needed because the regression test compiles with debug symbols.

@@ -1,5 +1,4 @@
 // error: ImportCycle
-// flags: imports
 mod a {
     pub use crate::b::f;
 }

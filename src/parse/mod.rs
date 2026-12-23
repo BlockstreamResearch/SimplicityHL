@@ -180,16 +180,7 @@ pub struct UseDecl {
     span: Span,
 }
 
-impl_require_feature!(UseDecl {
-    requires: UnstableFeature::Imports, span: span;
-    recurse: items;
-});
-
-impl_require_feature!(UseItems {
-    variants:
-        Single(_),
-        List(_),
-});
+impl_require_feature!(UseDecl {});
 
 impl UseDecl {
     pub fn visibility(&self) -> &Visibility {
@@ -1028,10 +1019,7 @@ pub enum ModuleBody {
     Failed,
 }
 
-impl_require_feature!(Module {
-    requires: UnstableFeature::Imports, span: span;
-    recurse: body;
-});
+impl_require_feature!(Module { recurse: body; });
 
 impl_require_feature!(ModuleBody {
     variants: Inline(items),

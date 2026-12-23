@@ -27,9 +27,6 @@ use crate::error::{Diagnostic, DiagnosticManager, Error, Span};
 /// referenced the variant; follow the errors to clean up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnstableFeature {
-    /// Import-system syntax: `use` imports, `mod` modules, `as` import
-    /// aliases, and `crate::` paths. Enable with `simc -Z imports`.
-    Imports,
     /// Enum syntax: `enum` declarations and `EnumName::Variant` match
     /// expressions. Enable with `simc -Z enums`.
     Enums,
@@ -49,15 +46,12 @@ impl UnstableFeature {
     /// Append the new variant here, bump the count in
     /// `all_contains_every_variant` ( in the `tests` module below), then
     /// gate the syntax via [`RequireFeature`].
-    pub const ALL: &'static [Self] = &[Self::Imports, Self::Enums, Self::RawHash];
+    pub const ALL: &'static [Self] = &[Self::Enums, Self::RawHash];
 
     /// Human-readable description shown next to the feature's name under
     /// `simc --help`.
     pub fn description(&self) -> &'static str {
         match self {
-            Self::Imports => {
-                "Module system syntax: 'use' imports, 'mod' modules, 'as' aliases, 'crate::' paths"
-            }
             Self::Enums => {
                 "Enum syntax: 'enum' declarations and 'EnumName::Variant' match expressions"
             }
@@ -224,7 +218,6 @@ impl<L: RequireFeature, R: RequireFeature> RequireFeature for either::Either<L, 
 impl fmt::Display for UnstableFeature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Imports => write!(f, "imports"),
             Self::Enums => write!(f, "enums"),
             Self::RawHash => write!(f, "raw_hash"),
         }
@@ -238,7 +231,6 @@ impl FromStr for UnstableFeature {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "imports" => Ok(UnstableFeature::Imports),
             "enums" => Ok(UnstableFeature::Enums),
             "raw_hash" => Ok(UnstableFeature::RawHash),
             _ => Err(format!("Unknown unstable feature: '{s}'")),
@@ -258,9 +250,11 @@ impl FromStr for UnstableFeature {
 /// impl_require_feature! {
 ///     Item {
 ///         variants:
-///             Use(use_decl),
-///             Module(module),
+///             TypeAlias(alias),
 ///             Function(function),
+///             Use(use_decl),
+///             EnumDeclaration(decl),
+///             Module(module),
 ///             Ignored,
 ///     }
 /// }
@@ -268,7 +262,7 @@ impl FromStr for UnstableFeature {
 /// // Struct: just recurse into the fields that can carry gated syntax.
 /// impl_require_feature! {
 ///     Module {
-///         recurse: items;
+///         recurse: body;
 ///     }
 /// }
 ///
@@ -276,19 +270,14 @@ impl FromStr for UnstableFeature {
 /// // struct field that holds the source span attached to the
 /// // requirement.
 /// impl_require_feature! {
-///     UseDecl {
-///         requires: UnstableFeature::Imports, span: span;
-///         recurse: items;
+///     EnumMatch {
+///         requires: UnstableFeature::Enums, span: span;
+///         recurse: scrutinee, arms;
 ///     }
 /// }
 ///
-/// // Struct that gates a feature but has no children to recurse into.
-/// // The `recurse` clause is optional and may be omitted entirely.
-/// impl_require_feature! {
-///     EnumDeclaration {
-///         requires: UnstableFeature::Enums, span: span;
-///     }
-/// }
+/// // A leaf with no gated syntax needs neither clause.
+/// impl_require_feature!(UseDecl {});
 /// ```
 macro_rules! impl_require_feature {
     (@recurse $out:ident; _) => {};
@@ -363,7 +352,7 @@ mod tests {
         // the variant to `ALL`. Pins that `ALL` stays complete.
         assert_eq!(
             all_features.len(),
-            3,
+            2,
             "update this count when adding a feature"
         );
 
