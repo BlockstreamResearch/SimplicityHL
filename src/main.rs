@@ -2,80 +2,19 @@ mod cli;
 
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Arg, ArgAction, Command};
 
-use simplicityhl::ast::{BitcoinJetHinter, CoreJetHinter, ElementsJetHinter, JetHinter};
 use simplicityhl::error::should_color;
 use simplicityhl::version::SimcDirective;
-use simplicityhl::{source::CanonPath, source::CanonSourceFile, TemplateAst};
+use simplicityhl::{source::CanonPath, source::CanonSourceFile, Target, TemplateAst};
 use simplicityhl::{UnstableFeature, UnstableFeatures};
 use std::path::Path;
-use std::str::FromStr;
-use std::{env, fmt, io};
+use std::{env, io};
 
 use crate::cli::Output;
 
-#[derive(Clone, Debug)]
-enum Target {
-    Elements,
-    Bitcoin,
-    Core,
-}
-
-struct TargetParseError(String);
-
-impl fmt::Debug for TargetParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
-impl fmt::Display for TargetParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for TargetParseError {}
-
-const TARGET_HELP: &str = "Target platform for compilation: elements, bitcoin, or core";
-
-impl fmt::Display for Target {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Target::Elements => f.write_str("elements"),
-            Target::Bitcoin => f.write_str("bitcoin"),
-            Target::Core => f.write_str("core"),
-        }
-    }
-}
-
-impl Target {
-    /// Constructs the jet hinter for this compilation target.
-    fn jet_hinter(&self) -> Box<dyn JetHinter> {
-        match self {
-            Target::Elements => Box::new(ElementsJetHinter::new()),
-            Target::Bitcoin => Box::new(BitcoinJetHinter::new()),
-            Target::Core => Box::new(CoreJetHinter::new()),
-        }
-    }
-}
-
-impl FromStr for Target {
-    type Err = TargetParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "elements" => Ok(Target::Elements),
-            "bitcoin" => Ok(Target::Bitcoin),
-            "core" => Ok(Target::Core),
-            _ => Err(TargetParseError(format!(
-                "Unknown target: {}. Use one of: elements, bitcoin or core",
-                s
-            ))),
-        }
-    }
-}
+const TARGET_HELP: &str = "Target platform for compilation";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let command = {
@@ -144,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .value_name("TARGET")
                     .default_value("elements")
                     .action(ArgAction::Set)
-                    .value_parser(clap::value_parser!(Target))
+                    .value_parser(target_parser())
                     .help(TARGET_HELP),
             )
     };
@@ -275,7 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         abi_meta: abi_opt,
         cmr: cmr_hex,
         compiler_version: compiled.compiler_version(),
-        target: target.to_string(),
+        target: *target,
     };
 
     if output_json {
@@ -296,4 +235,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", output);
 
     Ok(())
+}
+
+fn target_parser() -> impl TypedValueParser<Value = Target> {
+    PossibleValuesParser::new(Target::ALL.map(Target::name)).map(|name| {
+        Target::ALL
+            .into_iter()
+            .find(|target| target.name() == name)
+            .expect("clap accepts only these names")
+    })
 }

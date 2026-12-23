@@ -313,3 +313,48 @@ fn cli_diagnostics_respect_no_color_env() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[test]
+fn cli_target_selects_the_jets() {
+    // Core jets exist on every target, the other two only on their own chain.
+    let programs = [
+        ("core", "eq_32", "assert!(jet::eq_32(0, 0));"),
+        (
+            "elements",
+            "current_amount",
+            "let _: (Asset1, Amount1) = jet::current_amount();",
+        ),
+        (
+            "bitcoin",
+            "current_value",
+            "let _: u64 = jet::current_value();",
+        ),
+    ];
+
+    for (option, target) in [
+        (None, "elements"),
+        (Some("--target=elements"), "elements"),
+        (Some("--target=bitcoin"), "bitcoin"),
+        (Some("--target=core"), "core"),
+    ] {
+        for (chain, jet, statement) in programs {
+            let source = format!("simc \"*\";\nfn main() {{ {statement} }}\n");
+            let root = setup_project("target_jets", &[(chain, &source)]);
+            let output = Command::new(env!("CARGO_BIN_EXE_simc"))
+                .arg(root.join(chain))
+                .args(option)
+                .output()
+                .expect("failed to run simc");
+
+            let compiles = chain == "core" || chain == target;
+            let (text, expected) = if compiles {
+                (output.stdout, format!("\nTarget:\n{target}\n"))
+            } else {
+                (output.stderr, format!("Jet `{jet}` does not exist"))
+            };
+            let text = String::from_utf8(text).unwrap();
+            assert_eq!(output.status.success(), compiles, "{option:?} {jet}");
+            assert!(text.contains(&expected), "{option:?} {jet}: {text}");
+        }
+    }
+}
