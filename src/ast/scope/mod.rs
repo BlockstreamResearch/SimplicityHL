@@ -3,6 +3,7 @@
 //! `Collected` gives each module and definition an ID and binds the names that items declare.
 //! `imports::resolve` then binds the names that `use` declarations import.
 //! `unresolved::explain` reports the imports that stay unbound, and the cycles among them.
+//! `order` puts each declaration after the definitions it uses.
 //! `ProgramAnalysis` visits each declaration, and `Definitions` stores the results by ID.
 //! `Scope` looks up the names that one declaration uses, and `Locals` holds its variables.
 
@@ -11,6 +12,7 @@ mod definitions;
 mod imports;
 mod locals;
 mod modules;
+mod order;
 mod program_inputs;
 mod unresolved;
 mod wait_graph;
@@ -61,7 +63,7 @@ impl ProgramAnalysis {
         (analysis, collected.items)
     }
 
-    /// Each declaration sees earlier definitions and starts with fresh locals.
+    /// Each declaration sees its dependencies and starts with fresh locals.
     pub(super) fn scope(&mut self, declaration: &Declaration) -> Scope<'_> {
         let view = ModuleView {
             module: declaration.module,
@@ -235,9 +237,11 @@ impl<'a> Scope<'a> {
 
     pub(super) fn get_alias(&self, name: &AliasName) -> Result<ResolvedType, Error> {
         let undefined = || Error::UndefinedAlias { name: name.clone() };
+        let recursive = || Error::RecursiveAlias { name: name.clone() };
         let view = self.kind.module().ok_or_else(undefined)?;
         match view.modules.type_id(view.module, name.as_str()) {
-            Ok(id) => view.definitions.ty(id).cloned().ok_or_else(undefined),
+            // Dependencies are analyzed first, so only a recursive type is not defined yet.
+            Ok(id) => view.definitions.ty(id).cloned().ok_or_else(recursive),
             Err(Unbound::Failed) => Ok(ResolvedType::never()),
             Err(Unbound::Missing) => Err(undefined()),
         }
@@ -253,13 +257,13 @@ impl<'a> Scope<'a> {
         span: impl Into<Span>,
     ) -> Result<CustomFunction, Failure> {
         let span = span.into();
-        let undefined = || {
-            let error = Error::FunctionUndefined { name: name.clone() };
-            Failure::New(error.with_span(span))
-        };
+        let failure = |error: Error| Failure::New(error.with_span(span));
+        let undefined = || failure(Error::FunctionUndefined { name: name.clone() });
+        let recursive = || failure(Error::RecursiveFunction { name: name.clone() });
         let view = self.kind.module().ok_or_else(undefined)?;
         match view.modules.function_id(view.module, name.as_str()) {
-            Ok(id) => view.definitions.function(id).cloned().ok_or_else(undefined),
+            // Dependencies are analyzed first, so only a recursive function is not defined yet.
+            Ok(id) => view.definitions.function(id).cloned().ok_or_else(recursive),
             Err(Unbound::Failed) => Err(Failure::Reported),
             Err(Unbound::Missing) => Err(undefined()),
         }

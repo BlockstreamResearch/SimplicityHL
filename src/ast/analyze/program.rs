@@ -33,7 +33,7 @@ impl Program {
         analysis: &mut ProgramAnalysis,
     ) -> Result<Expression, Failure> {
         let mut main = None;
-        for declaration in items.declarations {
+        for declaration in items.in_dependency_order(analysis) {
             let mut scope = analysis.scope(&declaration);
             match declaration.item {
                 ModuleItem::Function(pending, decl) => {

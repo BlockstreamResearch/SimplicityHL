@@ -842,6 +842,9 @@ pub enum Error {
     FunctionUndefined {
         name: FunctionName,
     },
+    RecursiveFunction {
+        name: FunctionName,
+    },
     InvalidNumberOfArguments {
         expected: usize,
         found: usize,
@@ -873,6 +876,9 @@ pub enum Error {
         name: AliasName,
     },
     UndefinedAlias {
+        name: AliasName,
+    },
+    RecursiveAlias {
         name: AliasName,
     },
     DuplicateAlias {
@@ -1050,6 +1056,10 @@ impl fmt::Display for Error {
                 f,
                 "Function `{name}` was called but not defined"
             ),
+            Error::RecursiveFunction { name } => write!(
+                f,
+                "Function `{name}` calls itself, directly or through other functions, which Simplicity cannot express"
+            ),
             Error::RedefinedItem { name } => write!(
                 f,
                 "Item `{name}` was defined multiple times"
@@ -1109,6 +1119,10 @@ impl fmt::Display for Error {
             Error::UndefinedAlias { name } => write!(
                 f,
                 "Type alias `{name}` is not defined"
+            ),
+            Error::RecursiveAlias { name } => write!(
+                f,
+                "Type alias `{name}` is defined in terms of itself"
             ),
             Error::DuplicateAlias { name } => write!(
                 f,

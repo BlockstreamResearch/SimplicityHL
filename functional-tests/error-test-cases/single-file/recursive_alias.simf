@@ -1,0 +1,4 @@
+// error: RecursiveAlias
+type A = Option<B>;
+type B = (u8, A);
+fn main() {}

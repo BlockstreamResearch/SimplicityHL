@@ -480,8 +480,7 @@ impl TypeAlias {
 
     /// Access the type that the alias resolves to.
     ///
-    /// During the parsing stage, the resolved type may include aliases.
-    /// The compiler will later check if all contained aliases have been declared before.
+    /// Semantic analysis resolves each alias in the declaring module.
     pub fn ty(&self) -> &AliasedType {
         &self.ty
     }
