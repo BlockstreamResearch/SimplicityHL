@@ -1,3 +1,5 @@
+mod cli;
+
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use clap::{Arg, ArgAction, Command};
@@ -5,47 +7,13 @@ use clap::{Arg, ArgAction, Command};
 use simplicityhl::ast::{BitcoinJetHinter, CoreJetHinter, ElementsJetHinter, JetHinter};
 use simplicityhl::error::should_color;
 use simplicityhl::version::SimcDirective;
-use simplicityhl::{source::CanonPath, source::CanonSourceFile, AbiMeta, TemplateAst};
+use simplicityhl::{source::CanonPath, source::CanonSourceFile, TemplateAst};
 use simplicityhl::{UnstableFeature, UnstableFeatures};
 use std::path::Path;
 use std::str::FromStr;
 use std::{env, fmt, io};
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-/// The compilation output.
-struct Output {
-    /// Simplicity program result, base64 encoded.
-    program: String,
-    /// Simplicity witness result, base64 encoded, if the .wit file was provided.
-    witness: Option<String>,
-    /// Simplicity program ABI metadata to the program which the user provides.
-    abi_meta: Option<AbiMeta>,
-    /// Commitment Merkle Root (CMR) of the program, hex encoded.
-    cmr: String,
-    /// Version of the compiler that produced this output. Different compiler
-    /// versions can produce different CMRs from the same source, so the version
-    /// travels with the artifact as metadata (it is not part of the program).
-    compiler_version: &'static str,
-    /// Compilation target used to select the jet set. Different targets can
-    /// produce different CMRs from the same source and compiler version.
-    target: String,
-}
-
-impl fmt::Display for Output {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "Program:\n{}", self.program)?;
-        writeln!(f, "CMR:\n{}", self.cmr)?;
-        writeln!(f, "Compiler version:\n{}", self.compiler_version)?;
-        writeln!(f, "Target:\n{}", self.target)?;
-        if let Some(witness) = &self.witness {
-            writeln!(f, "Witness:\n{}", witness)?;
-        }
-        if let Some(witness) = &self.abi_meta {
-            writeln!(f, "ABI meta:\n{:?}", witness)?;
-        }
-        Ok(())
-    }
-}
+use crate::cli::Output;
 
 #[derive(Clone, Debug)]
 enum Target {
