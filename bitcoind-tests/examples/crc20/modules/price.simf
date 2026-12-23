@@ -1,0 +1,39 @@
+// Canonical decimal price of one unit, scaled by 10^8. Render the typed u64
+// with leading fractional zeros and without trailing fractional zeros.
+fn ascii(ctx: Ctx8, d: u64) -> Ctx8 {
+    let (_, byte): (bool, u8) = jet::add_8(jet::rightmost_64_8(d), 48);
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+fn whole_digit(place: u64, state: (Ctx8, u64, bool)) -> (Ctx8, u64, bool) {
+    let (ctx, n, started): (Ctx8, u64, bool) = state;
+    let (digit, rem): (u64, u64) = jet::div_mod_64(n, place);
+    let print: bool = match started {
+        true => true,
+        false => match jet::is_zero_64(digit) { false => true, true => jet::eq_64(place, 1), },
+    };
+    (match print { true => ascii(ctx, digit), false => ctx, }, rem, print)
+}
+
+fn fractional_digit(place: u64, state: (Ctx8, u64)) -> (Ctx8, u64) {
+    let (ctx, n): (Ctx8, u64) = state;
+    let (digit, rem): (u64, u64) = jet::div_mod_64(n, place);
+    (match jet::is_zero_64(n) { true => ctx, false => ascii(ctx, digit), }, rem)
+}
+
+pub fn ask(ctx: Ctx8, scaled: u64) -> Ctx8 {
+    assert!(jet::lt_64(0, scaled));
+    let (whole, frac): (u64, u64) = jet::div_mod_64(scaled, 100000000);
+    let places: List<u64, 16> = list![100000000000,10000000000,1000000000,100000000,
+        10000000,1000000,100000,10000,1000,100,10,1];
+    let (ctx, _, _): (Ctx8, u64, bool) = fold::<whole_digit, 16>(places, (ctx, whole, false));
+    match jet::is_zero_64(frac) {
+        true => ctx,
+        false => {
+            let places: List<u64, 16> = list![10000000,1000000,100000,10000,1000,100,10,1];
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x2e);
+            let (ctx, _): (Ctx8, u64) = fold::<fractional_digit, 16>(places, (ctx, frac));
+            ctx
+        },
+    }
+}

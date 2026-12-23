@@ -1,0 +1,111 @@
+use crate::price::ask;
+use crate::fields::{Digits, Ticker, positive, ticker};
+
+fn add_byte(byte: u8, ctx: Ctx8) -> Ctx8 {
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+fn pair(ctx: Ctx8, first: Ticker, second: Ticker, quoted: bool) -> Ctx8 {
+    let a: u256 = jet::sha_256_ctx_8_finalize(fold::<add_byte, 128>(first, jet::sha_256_ctx_8_init()));
+    let b: u256 = jet::sha_256_ctx_8_finalize(fold::<add_byte, 128>(second, jet::sha_256_ctx_8_init()));
+    assert!(match jet::eq_256(a, b) { true => false, false => true, });
+    match quoted {
+        false => (),
+        true => {
+            let axbt: u256 = 0xd2d2a4f48206178dd942d9a1888d44041110c4759a72ce477b4cb3c2ef0071b2; // SHA256("axbt")
+            let leaf: u256 = 0x9f91161f43433e49a6de6db680d79f60159f2e4ac9172621a12846428158440b; // SHA256("leaf")
+            assert!(match jet::eq_256(a, axbt) {
+                true => jet::eq_256(b, leaf),
+                false => match jet::eq_256(a, leaf) { true => jet::eq_256(b, axbt), false => false, },
+            });
+        },
+    };
+    let ctx: Ctx8 = ticker(ctx, first, true);
+    ticker(jet::sha_256_ctx_8_add_1(ctx, 0x2c), second, true)
+}
+
+fn ascii(ctx: Ctx8, n: u8) -> Ctx8 {
+    let (_, byte): (bool, u8) = jet::add_8(n, 48);
+    jet::sha_256_ctx_8_add_1(ctx, byte)
+}
+
+// Encode basis points as a percent, omitting trailing fractional zeros.
+fn slippage(ctx: Ctx8, bps: u16, minimum: u16) -> Ctx8 {
+    assert!(jet::le_16(minimum, bps));
+    assert!(jet::le_16(bps, 9900));
+    let (whole, frac): (u16, u16) = jet::div_mod_16(bps, 100);
+    let (_, whole): (u8, u8) = <u16>::into(whole);
+    let (_, frac): (u8, u8) = <u16>::into(frac);
+    let (tens, ones): (u8, u8) = jet::div_mod_8(whole, 10);
+    let ctx: Ctx8 = match jet::is_zero_8(tens) { true => ctx, false => ascii(ctx, tens), };
+    let ctx: Ctx8 = ascii(ctx, ones);
+    match jet::is_zero_8(frac) {
+        true => ctx,
+        false => {
+            let (tenths, hundredths): (u8, u8) = jet::div_mod_8(frac, 10);
+            let ctx: Ctx8 = ascii(jet::sha_256_ctx_8_add_1(ctx, 0x2e), tenths);
+            match jet::is_zero_8(hundredths) { true => ctx, false => ascii(ctx, hundredths), }
+        },
+    }
+}
+
+pub fn execute(ctx: Ctx8, first: Ticker, second: Ticker, atoms: Digits, bps: u16, price: Option<u64>, limit: u64) -> Ctx8 {
+    // swap","exe":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x73776170222c2265);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x7865223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let quoted: bool = match price { Some(n: u64) => true, None => false, };
+    let ctx: Ctx8 = pair(ctx, first, second, quoted);
+    // ","amt":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22616d74223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let ctx: Ctx8 = positive(ctx, atoms, limit);
+    // ","slip":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22736c697022);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    let ctx: Ctx8 = slippage(ctx, bps, 10);
+    match price {
+        None => ctx,
+        Some(n: u64) => {
+            // ","ask":"
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c2261736b223a);
+            ask(jet::sha_256_ctx_8_add_1(ctx, 0x22), n)
+        },
+    }
+}
+
+pub fn init(ctx: Ctx8, first: Ticker, second: Ticker, a: Digits, b: Digits, lock: Digits, full: bool, slip: Option<u16>, limit: u64) -> Ctx8 {
+    // swap","init":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x73776170222c2269);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x6e697422);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    let ctx: Ctx8 = pair(ctx, first, second, false);
+    // ","amt":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22616d74223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let ctx: Ctx8 = positive(ctx, a, limit);
+    // ,
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x2c);
+    let ctx: Ctx8 = positive(ctx, b, limit);
+    // ","lock":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c226c6f636b22);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    let ctx: Ctx8 = positive(ctx, lock, 0xffffffffffffffff);
+    let ctx: Ctx8 = match full {
+        true => {
+            // ","join":"full
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c226a6f696e22);
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x3a226675);
+            jet::sha_256_ctx_8_add_2(ctx, 0x6c6c)
+        },
+        false => ctx,
+    };
+    match slip {
+        None => ctx,
+        Some(bps: u16) => {
+            // ","slip":"
+            let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c22736c697022);
+            slippage(jet::sha_256_ctx_8_add_2(ctx, 0x3a22), bps, 0)
+        },
+    }
+}

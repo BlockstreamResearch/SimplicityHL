@@ -13,3 +13,5 @@ just check_integration
 ```
 
 The daemon target is opt-in (`--test spend_utxo`), even with `--all-features`. CI only compiles it on Linux, macOS and Windows. Explicit runs use isolated regtest.
+
+The [Bitcoin marker example](examples/crc20/README.md) shows how a typed witness authenticates a complete JSON operation in a transaction output using imported source modules compiled into a single program.

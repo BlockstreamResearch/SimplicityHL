@@ -1,0 +1,28 @@
+use crate::fields::{Ticker, ticker};
+
+pub fn deploy(ctx: Ctx8, tick: Ticker) -> Ctx8 {
+    // deploy","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x6465706c6f79222c227469636b223a22);
+    let ctx: Ctx8 = ticker(ctx, tick, false);
+    // ","type":"cdp
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x222c227479706522);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x3a226364);
+    jet::sha_256_ctx_8_add_1(ctx, 0x70)
+}
+
+pub fn open(ctx: Ctx8, tick: Ticker) -> Ctx8 {
+    // open","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x6f70656e222c2274);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x69636b22);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x3a22);
+    ticker(ctx, tick, false)
+}
+
+pub fn close(ctx: Ctx8, tick: Ticker) -> Ctx8 {
+    // close","tick":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x636c6f7365222c22);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x7469636b);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    ticker(ctx, tick, false)
+}
