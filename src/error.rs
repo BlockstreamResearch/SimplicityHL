@@ -919,6 +919,9 @@ pub enum Error {
     ModuleIsPrivate {
         name: ModuleName,
     },
+    ModuleFileNotLoaded {
+        name: ModuleName,
+    },
     ImportCycle {
         /// The names along the cycle, as `crate::a::f`.
         /// Each can only be bound by an import of the next one, and the last repeats the first.
@@ -1176,6 +1179,10 @@ impl fmt::Display for Error {
             Error::ModuleIsPrivate { name } => write!(
                 f,
                 "Module `{name}` is private",
+            ),
+            Error::ModuleFileNotLoaded { name } => write!(
+                f,
+                "Module `{name}` is declared as a file (`mod {name};`), but this program is compiled from a single source string. Write the module inline with `mod {name} {{ ... }}`, or compile the file with `simc`",
             ),
             Error::ImportCycle { names } => write!(
                 f,

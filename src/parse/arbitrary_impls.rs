@@ -11,9 +11,9 @@ use crate::TemplateProgramWitness;
 
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumVariant, Expression, ExpressionInner,
-    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, PathRoot, Program,
-    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, UsePath,
-    Visibility,
+    Function, FunctionParam, Item, Match, MatchArm, MatchPattern, Module, ModuleBody, PathRoot,
+    Program, SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems,
+    UsePath, Visibility,
 };
 
 impl<'a> arbitrary::Arbitrary<'a> for UseDecl {
@@ -128,11 +128,7 @@ impl<'a> arbitrary::Arbitrary<'a> for Program {
             }
         }
 
-        let items: Arc<[Item]> = items_vec.into();
-        Ok(Self {
-            items,
-            span: Span::DUMMY,
-        })
+        Ok(Self::new(items_vec, Span::DUMMY))
     }
 }
 
@@ -181,12 +177,16 @@ impl<'a> arbitrary::Arbitrary<'a> for Module {
     fn arbitrary(u: &mut arbitrary::Unstructured<'a>) -> arbitrary::Result<Self> {
         let visibility = Visibility::arbitrary(u)?;
         let name = ModuleName::arbitrary(u)?;
-        let items_vec = generate_arbitrary_items(u)?;
+        let body = if bool::arbitrary(u)? {
+            ModuleBody::File
+        } else {
+            ModuleBody::Inline(generate_arbitrary_items(u)?.into())
+        };
 
         Ok(Self {
             visibility,
             name,
-            items: items_vec.into(),
+            body,
             span: Span::DUMMY,
         })
     }

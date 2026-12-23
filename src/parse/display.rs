@@ -8,7 +8,7 @@ use crate::str::{path_separator, Identifier};
 
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumMatch, EnumMatchArm, ExprTree, Expression,
-    Function, FunctionParam, Item, Match, MatchPattern, Module, PathRoot, Program,
+    Function, FunctionParam, Item, Match, MatchPattern, Module, ModuleBody, PathRoot, Program,
     SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, UsePath,
     Visibility,
 };
@@ -214,17 +214,24 @@ impl fmt::Display for UseItems {
 
 impl fmt::Display for Module {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "{}mod {} {{", self.visibility(), self.name())?;
+        match self.body() {
+            ModuleBody::File | ModuleBody::Failed => {
+                write!(f, "{}mod {};", self.visibility(), self.name())
+            }
+            ModuleBody::Inline(items) => {
+                writeln!(f, "{}mod {} {{", self.visibility(), self.name())?;
 
-        for item in self.items() {
-            let item_str = item.to_string();
+                for item in items.iter() {
+                    let item_str = item.to_string();
 
-            for line in item_str.lines() {
-                writeln!(f, "    {line}")?;
+                    for line in item_str.lines() {
+                        writeln!(f, "    {line}")?;
+                    }
+                }
+
+                write!(f, "}}")
             }
         }
-
-        write!(f, "}}")
     }
 }
 

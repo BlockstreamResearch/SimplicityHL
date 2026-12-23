@@ -206,6 +206,15 @@ fn build_graph<'a>(tree: &ModuleTree, uses: &[UseEntry<'a>]) -> GraphBuild<'a> {
             }
         }
     }
+    // The load error already explains every missing name in an unloaded module.
+    for node in build.graph.nodes() {
+        let Some(slot) = build.graph.slot_at(node) else {
+            continue;
+        };
+        if tree.is_unloaded(slot.module) {
+            build.failed.push(node);
+        }
+    }
     build
 }
 

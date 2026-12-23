@@ -11,8 +11,8 @@ use crate::str::{FunctionName, Identifier, ModuleName, SymbolName};
 use crate::types::AliasedType;
 
 use super::super::{
-    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, PathRoot, Program,
-    TypeAlias, UseDecl, UseItems, UsePath, Visibility,
+    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, ModuleBody, PathRoot,
+    Program, TypeAlias, UseDecl, UseItems, UsePath, Visibility,
 };
 use super::{delimited_with_recovery, ChumskyParse, ParseError};
 
@@ -49,10 +49,7 @@ impl ChumskyParse for Program {
             .recover_with(via_parser(skip_until_next_item))
             .repeated()
             .collect::<Vec<Item>>()
-            .map_with(|items, e| Program {
-                items: Arc::from(items),
-                span: e.span(),
-            })
+            .map_with(|items, e| Program::new(items, e.span()))
     }
 }
 
@@ -240,9 +237,7 @@ impl Module {
             .or_not()
             .map(Option::unwrap_or_default);
 
-        let name = ModuleName::parser().map_with(|name, e| (name, e.span()));
-
-        let items = item_parser
+        let inline = item_parser
             .repeated()
             .collect::<Vec<_>>()
             .delimited_by(just(Token::LBrace), just(Token::RBrace))
@@ -255,21 +250,27 @@ impl Module {
                 ],
                 |_| Vec::new(),
             )))
-            .map(Arc::from);
+            .map(|items| ModuleBody::Inline(Arc::from(items)));
+
+        let file = just(Token::Semi).to(ModuleBody::File);
 
         visibility
-            .then(just(Token::Mod).ignore_then(name).then(items))
-            .map_with(|(visibility, (name, items)), e| Self {
+            .then(
+                just(Token::Mod)
+                    .ignore_then(ModuleName::parser())
+                    .then(choice((file, inline))),
+            )
+            .map_with(|(visibility, (name, body)), e| Self {
                 visibility,
-                name: name.0,
-                items,
+                name,
+                body,
                 span: e.span(),
             })
             .validate(|module, _, emit| {
                 // TODO: Enums may only be declared at the top level of a file (done so to reduce scope of the PR).
                 // The bare name is the enum's identity in the ABI, and a module path would obscure it.
                 // Direct children suffice. Nested modules validate their own items.
-                for item in module.items.iter() {
+                for item in module.items() {
                     if let Item::EnumDeclaration(decl) = item {
                         emit.emit(
                             Error::Grammar {

@@ -772,3 +772,33 @@ fn privacy_denied_imports_recover_locally_without_leaking() {
         }
     }
 }
+
+#[test]
+fn module_file_not_loaded_silences_downstream_uses() {
+    let not_loaded = |name| {
+        format!(
+            "Module `{name}` is declared as a file (`mod {name};`), but this program is compiled \
+             from a single source string. Write the module inline with `mod {name} {{ ... }}`, \
+             or compile the file with `simc`"
+        )
+    };
+    assert_errors(
+        "mod math; use crate::math::add; use crate::math::inner::{sub, Word};
+         fn main() { let _: Word = add(); sub(); let _: bool = 1; }",
+        &[
+            &not_loaded("math"),
+            "Expected expression of type `bool`; found something else",
+        ],
+    );
+    // Partially bound re-exports still suppress the unbound namespace from an unloaded module.
+    assert_errors(
+        "mod lost; mod api { pub type x = u8; pub use super::lost::x; }
+         use self::api::x; fn main() { let _: x = 0; x(); }",
+        &[&not_loaded("lost")],
+    );
+    assert_errors(
+        "mod lost; mod api { pub fn x() {} pub use super::lost::x; }
+         use self::api::x; fn main() { x(); let _: x = 0; }",
+        &[&not_loaded("lost")],
+    );
+}

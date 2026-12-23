@@ -52,12 +52,14 @@ impl ProgramAnalysis {
     ) -> (Self, ProgramItems<'a>) {
         let collected = Collected::new(program);
         let (modules, errors) = imports::resolve(collected.tree, collected.uses);
+        let mut diagnostics = collected.errors;
+        diagnostics.extend(errors);
 
         let analysis = Self {
             modules,
             definitions: collected.definitions,
             inputs: ProgramInputs::default(),
-            diagnostics: errors,
+            diagnostics,
             jet_hinter,
         };
         (analysis, collected.items)

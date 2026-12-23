@@ -336,3 +336,20 @@ fn relative_use_paths_round_trip_and_reject_misplaced_keywords() {
         assert!(Program::parse_from_str(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn module_declarations_round_trip_and_feature_gate() {
+    let source = "mod a;\npub mod b;\nmod c {\n    pub mod d;\n}\n";
+    let program = Program::parse_from_str(source).unwrap();
+    assert_eq!(program.to_string(), source);
+    let Item::Module(m) = &program.items()[0] else {
+        panic!("expected a module");
+    };
+    assert_eq!(
+        (m.body(), m.items().is_empty()),
+        (&parse::ModuleBody::File, true)
+    );
+    let (rejected, error) = parse_with("mod a; fn main() {}", &UnstableFeatures::none());
+    assert!(rejected && error.contains("-Z imports"), "{error}");
+    assert!(Program::parse_from_str("mod a fn main() {}").is_err());
+}

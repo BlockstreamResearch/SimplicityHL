@@ -170,6 +170,8 @@ struct ModuleScope {
     subtree_end: usize,
     types: Names,
     functions: Names,
+    /// The module was declared as a file but its contents are unavailable.
+    unloaded: bool,
 }
 
 impl ModuleScope {
@@ -179,6 +181,7 @@ impl ModuleScope {
             subtree_end: id.0 + 1,
             types: Names::default(),
             functions: Names::default(),
+            unloaded: false,
         }
     }
 
@@ -214,6 +217,10 @@ impl ModuleTree {
     /// The enclosing module, or `None` at the crate root.
     pub(super) fn parent(&self, module: ModuleId) -> Option<ModuleId> {
         self.modules[module.0].parent.as_ref().map(|(id, _)| *id)
+    }
+
+    pub(super) fn is_unloaded(&self, module: ModuleId) -> bool {
+        self.modules[module.0].unloaded
     }
 
     /// Format `name` in `module` as a crate-rooted path, such as `crate::a::f`.
@@ -342,6 +349,7 @@ pub(super) struct Collected<'a> {
     pub(super) definitions: Definitions,
     pub(super) items: ProgramItems<'a>,
     pub(super) uses: Vec<(ModuleId, &'a parse::UseDecl)>,
+    pub(super) errors: Vec<Diagnostic>,
 }
 
 impl<'a> Collected<'a> {
@@ -352,6 +360,7 @@ impl<'a> Collected<'a> {
             definitions: Definitions::default(),
             items: ProgramItems::default(),
             uses: Vec::new(),
+            errors: Vec::new(),
         };
         collected.collect(ModuleId::ROOT, program.items());
         collected
@@ -409,7 +418,17 @@ impl<'a> Collected<'a> {
                         *child.visibility(),
                         *child.as_ref(),
                     );
-                    self.collect(id, child.items());
+                    match child.body() {
+                        parse::ModuleBody::Inline(items) => self.collect(id, items),
+                        parse::ModuleBody::File => {
+                            self.tree.modules[id.0].unloaded = true;
+                            let error = Error::ModuleFileNotLoaded {
+                                name: child.name().shallow_clone(),
+                            };
+                            self.errors.push(error.with_span(*child.span()));
+                        }
+                        parse::ModuleBody::Failed => self.tree.modules[id.0].unloaded = true,
+                    }
                     continue;
                 }
                 parse::Item::Use(use_decl) => {

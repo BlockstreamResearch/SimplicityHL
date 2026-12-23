@@ -111,6 +111,7 @@ coverage! {
     ModuleNotFound => Tested,
     NotAModule => Tested,
     ModuleIsPrivate => Tested,
+    ModuleFileNotLoaded => Tested,
     ImportCycle => Tested,
     ArgumentMissing => Tested,
     ArgumentTypeMismatch => Tested,

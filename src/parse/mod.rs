@@ -42,6 +42,13 @@ pub struct Program {
 }
 
 impl Program {
+    pub(crate) fn new(items: Vec<Item>, span: Span) -> Self {
+        Self {
+            items: items.into(),
+            span,
+        }
+    }
+
     /// Access the items of the program.
     pub fn items(&self) -> &[Item] {
         &self.items
@@ -1000,17 +1007,36 @@ impl MatchPattern {
     }
 }
 
+/// A module declared inline with `mod x { ... }` or in a separate file with `mod x;`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Module {
     visibility: Visibility,
     name: ModuleName,
-    items: Arc<[Item]>,
+    body: ModuleBody,
     span: Span,
+}
+
+/// Where the items of a module live.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum ModuleBody {
+    /// The items were declared inline or loaded from a file.
+    Inline(Arc<[Item]>),
+    /// The file for `mod x;` has yet to be loaded.
+    File,
+    /// The driver reported a load error for `mod x;` or skipped a duplicate
+    /// `mod x;` for semantic analysis to report.
+    Failed,
 }
 
 impl_require_feature!(Module {
     requires: UnstableFeature::Imports, span: span;
-    recurse: items;
+    recurse: body;
+});
+
+impl_require_feature!(ModuleBody {
+    variants: Inline(items),
+    File,
+    Failed,
 });
 
 impl Module {
@@ -1023,9 +1049,17 @@ impl Module {
         &self.name
     }
 
-    /// Access the assignments of the module.
+    /// Where the items of the module live.
+    pub fn body(&self) -> &ModuleBody {
+        &self.body
+    }
+
+    /// Access the items of the module. Empty when the body is not loaded.
     pub fn items(&self) -> &[Item] {
-        &self.items
+        match &self.body {
+            ModuleBody::Inline(items) => items,
+            ModuleBody::File | ModuleBody::Failed => &[],
+        }
     }
 
     /// Access the span of the module.
