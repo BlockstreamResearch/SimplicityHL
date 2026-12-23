@@ -86,6 +86,10 @@ impl CanonSourceFile {
         &self.name
     }
 
+    pub(crate) fn text(&self) -> &str {
+        &self.content
+    }
+
     pub fn content(&self) -> Arc<str> {
         self.content.clone()
     }

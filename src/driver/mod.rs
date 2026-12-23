@@ -40,23 +40,15 @@ pub(crate) const SELF_STR: &str = "self";
 /// The keyword `super`.
 pub(crate) const SUPER_STR: &str = "super";
 
-/// The id of the entry file in the [`SourceMap`].
+/// The file ID of the crate root in the [`SourceMap`].
 pub(crate) const MAIN_MODULE: usize = 0;
 
-/// Record of all modules that was discovered.
+/// Source files indexed by canonical path and file ID.
 #[derive(Debug, Clone)]
 pub struct SourceMap {
-    /// Fast lookup: `CanonPath` -> Module ID.
-    /// A reverse index mapping absolute file paths to their internal IDs.
-    /// This solves the duplication problem, ensuring each file is only parsed once.
+    /// Each canonical path has one file ID.
     ids: HashMap<CanonPath, usize>,
-
-    /// Fast lookup: Module ID -> `CanonPath`.
-    ///
-    /// A direct index mapping internal IDs back to their absolute file paths.
-    /// This serves as the exact inverse of the `lookup` map.
-    ///
-    /// This is highly useful for error reporting and diagnostics.
+    /// A span's file ID is an index into this list.
     entries: Vec<CanonSourceFile>,
 }
 
@@ -72,6 +64,28 @@ impl SourceMap {
         }
     }
 
+    /// Register a source file and return its new or existing file ID.
+    pub fn insert(&mut self, entry: CanonSourceFile) -> usize {
+        if let Some(&id) = self.ids.get(entry.name()) {
+            return id;
+        }
+        let id = self.entries.len();
+        self.ids.insert(entry.name().clone(), id);
+        self.entries.push(entry);
+        debug_assert_eq!(self.ids.len(), self.entries.len());
+        id
+    }
+
+    /// Number of source files registered in this map.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no source files are registered in this map.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn id(&self, path: &CanonPath) -> Option<usize> {
         self.ids.get(path).copied()
     }
@@ -81,11 +95,11 @@ impl SourceMap {
     }
 
     pub fn content(&self, id: usize) -> Option<Arc<str>> {
-        self.entries.get(id).map(|e| e.content().clone())
+        self.entry(id).map(CanonSourceFile::content)
     }
 
     pub fn path(&self, id: usize) -> Option<&CanonPath> {
-        self.entries.get(id).map(|e| e.name())
+        self.entry(id).map(CanonSourceFile::name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&CanonPath, &usize)> {

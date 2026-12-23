@@ -227,8 +227,13 @@ impl TemplateAst {
             self.jet_hinter.clone_box(),
         )?;
 
+        let debug_symbols = match self.diagnostics.sources() {
+            Some(sources) => self.simfony.debug_symbols_from_sources(sources),
+            None => self.simfony.debug_symbols(self.file.as_ref()),
+        };
+
         Ok(CompiledProgram {
-            debug_symbols: self.simfony.debug_symbols(self.file.as_ref()),
+            debug_symbols,
             simplicity: commit.instantiate(arguments),
             witness_types: self.simfony.witness_types().shallow_clone(),
             parameter_types: self.simfony.parameters().shallow_clone(),
