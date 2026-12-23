@@ -48,7 +48,7 @@ items.
 | ID     | Name                                  | Description                                                        | Dependencies  | Status       | PRs |
 |--------|---------------------------------------|--------------------------------------------------------------------|---------------|--------------|-----|
 | MOD    | [Module system](MOD.md)               | Rust-2018-style modules, external crates, content-based identity   | —             | -            | -   |
-| MOD-1  | Internal modules                      | `mod x;` loads `x.simf` or `x/mod.simf`; `use` only imports names  | —             | Proposed     | -   |
+| MOD-1  | Internal modules                      | `mod x;` loads `x.simf` or `x/mod.simf`; `use` only imports names  | —             | Completed    | -   |
 | MOD-2  | External crates                       | Dependency crates identified by Merkle-style `CrateId` hash        | MOD-1,  IR-2  | Needs design | -   |
 | MOD-3  | External crates 2                     | Some notion of crate "compatibility", semver rules, etc            | MOD-2         | Needs design | -   |
 | TYPE   | [Type system](TYPE.md)                | Stronger notions of type identity and inference                    | —             | -            | -   |

@@ -4,7 +4,7 @@ Rust-2018-style modules, external crates, and content-based identity.
 
 | ID    | Name              | Owner   | Status       |
 |-------|-------------------|---------|--------------|
-| MOD-1 | Internal modules  | @KyrylR | Proposed     |
+| MOD-1 | Internal modules  | @KyrylR | Completed    |
 | MOD-2 | External crates   | TBD     | Needs design |
 | MOD-3 | External crates 2 | TBD     | Needs design |
 
@@ -94,6 +94,7 @@ For example, `use math::arith::func;` (`func()` is called within the code), with
 expressions.
 
 The entry point is the `main` function in the crate root.
+The compiler rejects `use ... as main` with `MainCannotBeAlias`.
 
 #### Visibility
 
