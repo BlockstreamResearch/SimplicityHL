@@ -268,7 +268,7 @@ impl ModuleTree {
         let current = self.current();
         let mut pending = ModuleScope::default();
         for (alias_res, func_res, mod_res) in collected {
-            Self::resolve_processing_use_items_error(&[
+            Self::resolve_processing_use_items_error([
                 Self::stage_collected(alias_res, &current.aliases, &mut pending.aliases),
                 Self::stage_collected(func_res, &current.functions, &mut pending.functions),
                 Self::stage_collected(mod_res, &current.submodules, &mut pending.submodules),
@@ -359,25 +359,18 @@ impl ModuleTree {
     ///
     /// * Returns a specific error (e.g., [`Error::PrivateItem`], [`Error::RedefinedItem`]) if one occurred.
     /// * Returns a fallback [`Error::UnresolvedItem`] if the item could not be found in any of the checked namespaces.
-    fn resolve_processing_use_items_error(results: &[Result<(), Error>]) -> Result<(), Error> {
+    fn resolve_processing_use_items_error(results: [Result<(), Error>; 3]) -> Result<(), Error> {
         if results.iter().any(|res| res.is_ok()) {
             return Ok(());
         }
 
-        let errors: Vec<&Error> = results
+        let mut errors: Vec<Error> = results.into_iter().filter_map(Result::err).collect();
+        let specific_err = errors
             .iter()
-            .filter_map(|res| res.as_ref().err())
-            .collect();
-
-        if let Some(&specific_err) = errors
-            .iter()
-            .find(|e| !matches!(e, Error::UnresolvedItem { .. }))
-        {
-            return Err(specific_err.clone());
-        }
+            .position(|e| !matches!(e, Error::UnresolvedItem { .. }));
 
         // Fallback to the first `UnresolvedItem` error
-        Err(errors[0].clone())
+        Err(errors.swap_remove(specific_err.unwrap_or(0)))
     }
 }
 

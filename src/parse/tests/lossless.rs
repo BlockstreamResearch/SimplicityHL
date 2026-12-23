@@ -5,6 +5,7 @@ use crate::parse::grammar::RESERVED_PATTERN_NAMES;
 use crate::parse::{
     ExpressionInner, Item, ParseFromStrWithErrors, ParsedSource, Program, Visibility,
 };
+use crate::version::VersionError;
 use crate::UnstableFeatures;
 
 /// Parse `input`, appending any formatter diagnostics to `diagnostics`.
@@ -439,12 +440,12 @@ fn formatting_parse_stops_after_invalid_directive() {
         if is_malformed {
             assert!(matches!(
                 diagnostics.diagnostics()[0].error(),
-                Error::MalformedSimcDirective
+                Error::Version(VersionError::MalformedDirective)
             ));
         } else {
             assert!(matches!(
                 diagnostics.diagnostics()[0].error(),
-                Error::SimcVersionMismatch { .. }
+                Error::Version(VersionError::Mismatch { .. })
             ));
         }
     }

@@ -238,6 +238,11 @@ impl TemplateAst {
         &self.diagnostics
     }
 
+    /// Like [`Self::diagnostics`], for callers that keep the diagnostics.
+    pub fn into_diagnostics(self) -> DiagnosticManager {
+        self.diagnostics
+    }
+
     pub fn resolved_program(&self) -> &parse::Program {
         &self.resolved_program
     }

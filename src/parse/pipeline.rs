@@ -43,11 +43,11 @@ impl<A: ChumskyParse + std::fmt::Debug> ParseFromStr for A {
         // The `simc` directive is source-file syntax, so fragments have no prescan
         // and `simc` lexes as a reserved keyword. Its `"<range>";` remnant does not
         // lex either, so the first reserved-keyword error is reported alone.
-        if let Some(err) = lex_errs
+        if let Some(index) = lex_errs
             .iter()
-            .find(|diag| matches!(diag.error(), Error::ReservedSimcKeyword))
+            .position(|diag| matches!(diag.error(), Error::ReservedSimcKeyword))
         {
-            return Err(err.clone());
+            return Err(lex_errs.swap_remove(index));
         }
 
         let Some(tokens) = tokens else {
@@ -67,13 +67,11 @@ impl<A: ChumskyParse + std::fmt::Debug> ParseFromStr for A {
             )
             .into_output_errors();
 
-        if parse_errs.is_empty() {
-            Ok(ast.ok_or(Diagnostic::global(Error::CannotParse {
+        match parse_errs.into_iter().next() {
+            Some(err) => Err(err),
+            None => ast.ok_or(Diagnostic::global(Error::CannotParse {
                 msg: "Empty AST without an error.".to_string(),
-            }))?)
-        } else {
-            let err = parse_errs.first().unwrap().clone();
-            Err(err)
+            })),
         }
     }
 }
@@ -124,7 +122,7 @@ pub(super) fn directive_prescan(
         Ok(start) => Some(start),
         Err(box_error) => {
             let (err, span) = *box_error;
-            diagnostics.push(Diagnostic::new(err, span));
+            diagnostics.push(Diagnostic::new(err.into(), span));
             None
         }
     }

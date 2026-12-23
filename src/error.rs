@@ -23,6 +23,7 @@ use crate::parse::MatchPattern;
 use crate::str::{AliasName, FunctionName, Identifier, JetName, ModuleName};
 use crate::types::{ResolvedType, UIntType};
 use crate::unstable::UnstableFeature;
+pub use crate::version::VersionError;
 use crate::TemplateProgramWitness;
 
 /// Area that an object spans inside a file.
@@ -168,7 +169,7 @@ impl<T, E: Into<Error>> WithSpan<T> for Result<T, E> {
 ///
 /// Records *what* went wrong, *where*, and any extra context that helps
 /// the user act on it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Diagnostic {
     /// How the diagnostic is classified for display and exit code.
     severity: Severity,
@@ -228,6 +229,11 @@ impl Diagnostic {
         }
     }
 
+    pub fn with_location(mut self, location: Location) -> Self {
+        self.location = location;
+        self
+    }
+
     pub fn with_secondary(mut self, span: Span, message: impl Into<String>) -> Self {
         self.secondary.push(Label {
             span,
@@ -275,13 +281,35 @@ impl Diagnostic {
     pub fn help(&self) -> &Option<Arc<str>> {
         &self.help
     }
+
+    fn presentation_key(&self) -> (usize, u8, usize, usize, u8) {
+        let (file_id, location_rank, start, end) = match self.location {
+            Location::Code(span) => (span.file_id, 1, span.start, span.end),
+            Location::File(file_id) => (file_id, 0, 0, 0),
+            Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
+        };
+        let severity_rank = match self.severity {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+        };
+
+        (file_id, location_rank, start, end, severity_rank)
+    }
 }
 
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A bare Diagnostic has no source text; that lives in the SourceMap.
         // Rich, span-highlighted output is produced by DiagnosticManager::render.
-        write!(f, "{}", self.error)
+        write!(f, "{}", self.error)?;
+
+        let mut source = std::error::Error::source(self.error.as_ref());
+        while let Some(error) = source {
+            write!(f, ": {error}")?;
+            source = error.source();
+        }
+
+        Ok(())
     }
 }
 
@@ -297,11 +325,8 @@ impl From<Diagnostic> for String {
     }
 }
 
-impl std::error::Error for Diagnostic {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.source()
-    }
-}
+// No `source()`: `Display` already prints it.
+impl std::error::Error for Diagnostic {}
 
 /// Implementation of traits for using inside `chumsky` parsers.
 impl<'tokens, 'src: 'tokens, I> ChumskyError<'tokens, I> for Diagnostic
@@ -392,7 +417,7 @@ where
 
 /// Collects diagnostics emitted during a single compilation and renders
 /// them against the source files they refer to.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct DiagnosticManager {
     diags: Vec<Diagnostic>,
     error_count: usize,
@@ -400,7 +425,7 @@ pub struct DiagnosticManager {
     sources: Option<SourceMap>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct DiagnosticIndex {
     identities: HashSet<String>,
 }
@@ -450,6 +475,12 @@ impl DiagnosticManager {
         &self.diags
     }
 
+    /// Like [`Self::presentation_order`], for callers that keep the diagnostics.
+    pub fn into_diagnostics(mut self) -> Vec<Diagnostic> {
+        self.diags.sort_by_key(Diagnostic::presentation_key);
+        self.diags
+    }
+
     /// Diagnostics in deterministic presentation order.
     /// They are sorted by file, in the order in which the files were loaded,
     /// and then by position in the file.
@@ -457,28 +488,9 @@ impl DiagnosticManager {
     /// The diagnostics about a whole file come before those about its code, and the global ones come last.
     /// Diagnostics at one place keep the order in which they were accepted, errors before warnings.
     pub fn presentation_order(&self) -> Vec<&Diagnostic> {
-        let mut indexed: Vec<_> = self.diags.iter().enumerate().collect();
-        indexed.sort_by_key(|(insertion_index, diag)| {
-            let (file_id, location_rank, start, end) = match diag.location {
-                Location::Code(span) => (span.file_id, 1, span.start, span.end),
-                Location::File(file_id) => (file_id, 0, 0, 0),
-                Location::Global => (usize::MAX, 2, usize::MAX, usize::MAX),
-            };
-            let severity_rank = match diag.severity {
-                Severity::Error => 0,
-                Severity::Warning => 1,
-            };
-
-            (
-                file_id,
-                location_rank,
-                start,
-                end,
-                severity_rank,
-                *insertion_index,
-            )
-        });
-        indexed.into_iter().map(|(_, diag)| diag).collect()
+        let mut diags: Vec<_> = self.diags.iter().collect();
+        diags.sort_by_key(|diag| diag.presentation_key());
+        diags
     }
 
     pub fn sources(&self) -> Option<&SourceMap> {
@@ -643,7 +655,7 @@ fn render_code(
                 })
                 .with_color(with_color),
         )
-        .with_message(diag.error.to_string())
+        .with_message(diag)
         .with_label(
             // Consider polishing adding `with_message("")` string
             AriadneLabel::new((span.file_id, span_range)).with_color(Color::Red),
@@ -691,14 +703,14 @@ fn render_file(
         w,
         "{}: {}\n --> {}",
         severity_prefix(diag.severity),
-        diag.error,
+        diag,
         path.as_path().display()
     )?;
     write_notes_and_help(diag, w)
 }
 
 fn render_global(diag: &Diagnostic, w: &mut impl Write) -> std::io::Result<()> {
-    writeln!(w, "{}: {}", severity_prefix(diag.severity), diag.error)?;
+    writeln!(w, "{}: {diag}", severity_prefix(diag.severity))?;
     write_notes_and_help(diag, w)
 }
 
@@ -715,7 +727,7 @@ fn render_missing_source(diag: &Diagnostic, file_id: usize, w: &mut impl Write) 
         "diagnostic references unregistered file_id: {file_id}, check span construction"
     );
 
-    writeln!(w, "{}: {}", severity_prefix(diag.severity), diag.error)?;
+    writeln!(w, "{}: {diag}", severity_prefix(diag.severity))?;
     writeln!(
         w,
         " = note: (internal) source for file_id: {file_id} not registered; snippet unavailable"
@@ -754,19 +766,12 @@ fn severity_prefix(sev: Severity) -> &'static str {
 /// An individual error.
 ///
 /// Records _what_ happened but not where.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Error {
+    Version(VersionError),
     UnstableFeature {
         feature: UnstableFeature,
     },
-    InvalidSimcVersionSyntax {
-        err: String,
-    },
-    SimcVersionMismatch {
-        required: String,
-        current: String,
-    },
-    MalformedSimcDirective,
     ReservedSimcKeyword,
     Internal {
         msg: String,
@@ -924,20 +929,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Version(error) => write!(f, "{error}"),
             Error::UnstableFeature { feature } => write!(
                 f,
                 "The '{feature}' feature is not enabled.\nEnable it with: -Z {feature}"
-            ),
-            Error::InvalidSimcVersionSyntax { err } => {
-                write!(f, "Invalid version requirement in `simc` directive: {err}")
-            }
-            Error::SimcVersionMismatch { required, current } => write!(
-                f,
-                "Incompatible compiler version: file requires `{required}`, but the compiler is `{current}`. Update the compiler or the `simc` directive."
-            ),
-            Error::MalformedSimcDirective => write!(
-                f,
-                "Malformed compiler version directive: expected `simc \"<version>\";`"
             ),
             Error::ReservedSimcKeyword => write!(
                 f,
@@ -1162,6 +1157,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Error::Version(error) => error.source(),
             Error::ParseInt { source } => Some(source),
             Error::ParseCrateInt { source } => Some(source),
             Error::CannotCompile { source } => Some(source),
@@ -1174,6 +1170,12 @@ impl Error {
     /// Update the error with the affected span.
     pub fn with_span(self, span: Span) -> Diagnostic {
         Diagnostic::new(self, span)
+    }
+}
+
+impl From<VersionError> for Error {
+    fn from(error: VersionError) -> Self {
+        Self::Version(error)
     }
 }
 
@@ -1231,18 +1233,20 @@ mod tests {
     fn exact_identity_deduplicates_diagnostics() {
         let mut manager = DiagnosticManager::new();
         let span = Span::new(0, 4..8);
-        let duplicate = Diagnostic::new(
-            Error::CannotParse {
-                msg: "same".to_owned(),
-            },
-            span,
-        )
-        .with_secondary(Span::new(0, 0..2), "origin")
-        .with_note("note")
-        .with_help("help");
+        let duplicate = || {
+            Diagnostic::new(
+                Error::CannotParse {
+                    msg: "same".to_owned(),
+                },
+                span,
+            )
+            .with_secondary(Span::new(0, 0..2), "origin")
+            .with_note("note")
+            .with_help("help")
+        };
 
-        manager.push(duplicate.clone());
-        manager.push(duplicate);
+        manager.push(duplicate());
+        manager.push(duplicate());
         assert_eq!(manager.error_count(), 1);
 
         // The same text at a different primary span is a distinct structured identity.
@@ -1287,11 +1291,11 @@ mod tests {
 
         assert_eq!(manager.error_count(), 2);
         assert_eq!(
-            manager.diagnostics()[0].to_string(),
+            manager.diagnostics()[0].error().to_string(),
             "Integer parsing error"
         );
         assert_eq!(
-            manager.diagnostics()[1].to_string(),
+            manager.diagnostics()[1].error().to_string(),
             "Integer parsing error"
         );
     }
@@ -1487,6 +1491,27 @@ Error: Cannot parse: too large
 
         assert!(out.contains("Warning"), "{out}");
         assert!(!out.contains("Error"), "{out}");
+    }
+
+    #[test]
+    fn source_chain_is_printed() {
+        let mut fixture = Fixture::new("let x: u8 = 256;");
+        let source = "256".parse::<u8>().unwrap_err();
+        fixture.push(Diagnostic::new(Error::ParseInt { source }, span(12..15)));
+
+        assert_eq!(
+            fixture.manager.to_string(),
+            "Integer parsing error: number too large to fit in target type\n",
+        );
+        expect(
+            &fixture.render(),
+            r#"
+Error: Integer parsing error: number too large to fit in target type
+   ,-[main.simf:1:13]
+   |
+ 1 | let x: u8 = 256;
+---'"#,
+        );
     }
 
     #[test]

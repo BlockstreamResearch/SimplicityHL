@@ -24,7 +24,27 @@ use std::sync::OnceLock;
 use chumsky::Parser;
 use semver::{Version, VersionReq};
 
-use crate::error::{Error, Span};
+use crate::error::Span;
+
+/// An error in the `simc` version directive.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum VersionError {
+    #[error("Malformed compiler version directive: expected `simc \"<version>\";`")]
+    MalformedDirective,
+
+    #[error("Invalid version requirement in `simc` directive")]
+    InvalidRequirement { source: semver::Error },
+
+    #[error("Pre-release identifiers are not allowed in version requirements")]
+    PrereleaseRequirement,
+
+    #[error("Incompatible compiler version: file requires `{required}`, but the compiler is `{current}`. Update the compiler or the `simc` directive.")]
+    Mismatch {
+        required: String,
+        current: &'static str,
+    },
+}
 
 /// The directive keyword, reserved by the lexer.
 pub(crate) const SIMC_STR: &str = "simc";
@@ -58,11 +78,14 @@ impl SimcDirective {
     /// special cases, `simc` stays plainly reserved — without copying or modifying
     /// the source. On error the caller should not lex: any further diagnostic is
     /// noise.
-    pub(crate) fn prescan(content: &str, file_id: usize) -> Result<usize, Box<(Error, Span)>> {
+    pub(crate) fn prescan(
+        content: &str,
+        file_id: usize,
+    ) -> Result<usize, Box<(VersionError, Span)>> {
         match Self::scan(content) {
             DirectiveScan::Absent => Ok(0),
             DirectiveScan::Malformed { span } => Err(Box::new((
-                Error::MalformedSimcDirective,
+                VersionError::MalformedDirective,
                 Span::new(file_id, span),
             ))),
             DirectiveScan::Found { range, span } => {
@@ -75,10 +98,10 @@ impl SimcDirective {
     /// Read a file's declared version requirement without compiling it, for external
     /// tooling. Returns `Ok(None)` when the file declares no directive, and an error
     /// when the directive is malformed or its range is not valid semver.
-    pub fn requirement_of(content: &str) -> Result<Option<VersionRequirement>, String> {
+    pub fn requirement_of(content: &str) -> Result<Option<VersionRequirement>, VersionError> {
         match Self::scan(content) {
             DirectiveScan::Found { range, .. } => VersionRequirement::parse(range.trim()).map(Some),
-            DirectiveScan::Malformed { .. } => Err(Error::MalformedSimcDirective.to_string()),
+            DirectiveScan::Malformed { .. } => Err(VersionError::MalformedDirective),
             DirectiveScan::Absent => Ok(None),
         }
     }
@@ -136,15 +159,14 @@ impl SimcDirective {
     }
 
     /// Validate a directive's version-requirement string against the running compiler.
-    fn validate(required: &str, span: Span) -> Result<(), Box<(Error, Span)>> {
+    fn validate(required: &str, span: Span) -> Result<(), Box<(VersionError, Span)>> {
         let required = required.trim();
-        let req = VersionRequirement::parse(required)
-            .map_err(|e| (Error::InvalidSimcVersionSyntax { err: e }, span))?;
+        let req = VersionRequirement::parse(required).map_err(|err| (err, span))?;
 
         if !req.matches(Self::current_semver()) {
-            let err = Error::SimcVersionMismatch {
+            let err = VersionError::Mismatch {
                 required: required.to_string(),
-                current: Self::current_version().to_string(),
+                current: Self::current_version(),
             };
             return Err(Box::new((err, span)));
         }
@@ -189,12 +211,11 @@ impl VersionRequirement {
     /// Parse a requirement string such as `>=0.6.0` or `=0.6.0`. Versions in the
     /// range must be plain `x.y.z` numbers — semver's pre-release matching has
     /// surprising corner cases, so pre-release identifiers are rejected outright.
-    pub fn parse(s: &str) -> Result<Self, String> {
-        let req = VersionReq::parse(s).map_err(|e| e.to_string())?;
+    pub fn parse(s: &str) -> Result<Self, VersionError> {
+        let req =
+            VersionReq::parse(s).map_err(|source| VersionError::InvalidRequirement { source })?;
         if req.comparators.iter().any(|c| !c.pre.is_empty()) {
-            return Err(
-                "pre-release identifiers are not allowed in version requirements".to_string(),
-            );
+            return Err(VersionError::PrereleaseRequirement);
         }
         Ok(VersionRequirement { req })
     }
@@ -306,13 +327,13 @@ mod tests {
             SimcDirective::prescan("simc \"1.0\"\nfn main() {}", MAIN_MODULE)
                 .unwrap_err()
                 .0,
-            Error::MalformedSimcDirective
+            VersionError::MalformedDirective
         ));
         assert!(matches!(
             SimcDirective::prescan("simc \">99.0.0\";", MAIN_MODULE)
                 .unwrap_err()
                 .0,
-            Error::SimcVersionMismatch { .. }
+            VersionError::Mismatch { .. }
         ));
     }
 
@@ -354,7 +375,7 @@ mod tests {
             SimcDirective::validate("=0.6.0-rc.0", Span::new(MAIN_MODULE, 0..1))
                 .unwrap_err()
                 .0,
-            Error::InvalidSimcVersionSyntax { .. }
+            VersionError::PrereleaseRequirement
         ));
     }
 
@@ -367,11 +388,11 @@ mod tests {
             SimcDirective::validate("not-a-version", span)
                 .unwrap_err()
                 .0,
-            Error::InvalidSimcVersionSyntax { .. }
+            VersionError::InvalidRequirement { .. }
         ));
         assert!(matches!(
             SimcDirective::validate(">=99.0.0", span).unwrap_err().0,
-            Error::SimcVersionMismatch { .. }
+            VersionError::Mismatch { .. }
         ));
         assert!(SimcDirective::validate("*", span).is_ok());
     }
@@ -391,8 +412,17 @@ mod tests {
                 .map(|r| r.req().clone()),
             Some(VersionReq::parse(">=0.1.0").unwrap())
         );
-        assert_eq!(SimcDirective::requirement_of("fn main() {}"), Ok(None));
-        assert!(SimcDirective::requirement_of("simc \"*\"\nfn main() {}").is_err());
-        assert!(SimcDirective::requirement_of("simc \"not-a-version\";").is_err());
+        assert!(matches!(
+            SimcDirective::requirement_of("fn main() {}"),
+            Ok(None)
+        ));
+        assert!(matches!(
+            SimcDirective::requirement_of("simc \"*\"\nfn main() {}"),
+            Err(VersionError::MalformedDirective)
+        ));
+        assert!(matches!(
+            SimcDirective::requirement_of("simc \"not-a-version\";"),
+            Err(VersionError::InvalidRequirement { .. })
+        ));
     }
 }
