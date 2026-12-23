@@ -1,0 +1,4 @@
+// error: MainOutOfEntryFile
+// flags: imports
+mod child { fn main() {} }
+fn main() {}

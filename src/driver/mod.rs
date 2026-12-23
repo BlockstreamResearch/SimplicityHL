@@ -2,8 +2,7 @@
 //! The `driver` module is responsible for loading a program from its root file.
 //!
 //! Our compiler operates in a strict pipeline: `Lexer -> Parser -> Driver -> AST`.
-//! The Driver parses the root file and checks that it defines `fn main` at its
-//! top level, so that the program is ready for final AST construction.
+//! The driver parses the root file. Semantic analysis checks the entry point.
 //!
 //! # Architecture
 //!
@@ -24,7 +23,7 @@ mod version_tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::error::{Diagnostic, DiagnosticManager, Error};
+use crate::error::DiagnosticManager;
 use crate::parse::{self, ParseFromStrWithErrors};
 use crate::source::{CanonPath, CanonSourceFile};
 use crate::unstable::UnstableFeatures;
@@ -117,38 +116,14 @@ impl CrateLoader {
         unstable_features: &UnstableFeatures,
     ) -> (Option<parse::Program>, DiagnosticManager) {
         let mut diagnostics = DiagnosticManager::default();
-        let program = Self::load(&root_source, unstable_features, &mut diagnostics);
-
-        diagnostics.with_sources(SourceMap::with_source(root_source));
-
-        (program, diagnostics)
-    }
-
-    /// Parse the root file.
-    fn load(
-        root_source: &CanonSourceFile,
-        unstable_features: &UnstableFeatures,
-        diagnostics: &mut DiagnosticManager,
-    ) -> Option<parse::Program> {
         let program = parse::Program::parse_from_str_with_errors(
             MAIN_MODULE,
             &root_source.content(),
             unstable_features,
-            diagnostics,
-        )?;
-
-        let has_main = program
-            .items()
-            .iter()
-            .any(|item| matches!(item, parse::Item::Function(f) if f.name() == MAIN_STR));
-        if !has_main {
-            diagnostics.push(Diagnostic::global(Error::CannotParse {
-                msg: Error::MainOutOfEntryFile.to_string(),
-            }));
-            return None;
-        }
-
-        Some(program)
+            &mut diagnostics,
+        );
+        diagnostics.with_sources(SourceMap::with_source(root_source));
+        (program, diagnostics)
     }
 }
 

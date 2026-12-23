@@ -79,7 +79,7 @@ coverage! {
     MainNoInputs => Tested,
     MainNoOutput => Tested,
     MainRequired => Tested,
-    MainOutOfEntryFile => Untestable("only its message is used, inside a CannotParse error"),
+    MainOutOfEntryFile => Tested,
     MainCannotBePublic => Tested,
     MainCannotBeAlias => Tested,
     ParameterRedefined => Tested,

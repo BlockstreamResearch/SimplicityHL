@@ -127,7 +127,10 @@ fn duplicate_error(name: &str, origin: BindingOrigin, first: Def, second: Def) -
 /// A named definition carries its publication token. `main` has no binding.
 pub enum ModuleItem<'a> {
     Function(Pending<FunctionId>, &'a parse::Function),
+    /// The entry point, which is `main` in the crate root.
     Main(&'a parse::Function),
+    /// `main` in any other module.
+    MisplacedMain(&'a parse::Function),
     TypeAlias(Pending<TypeId>, &'a parse::TypeAlias),
     Enum(Pending<TypeId>, &'a parse::EnumDeclaration),
 }
@@ -376,7 +379,10 @@ impl<'a> Collected<'a> {
                 }
                 parse::Item::Function(function) if function.name() == MAIN_STR => {
                     // `main` is not bound as a name that items can import or call.
-                    ModuleItem::Main(function)
+                    match module {
+                        ModuleId::ROOT => ModuleItem::Main(function),
+                        _ => ModuleItem::MisplacedMain(function),
+                    }
                 }
                 parse::Item::Function(function) => {
                     let pending = self.definitions.reserve_function();

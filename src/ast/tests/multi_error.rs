@@ -294,11 +294,25 @@ fn missing_main_is_reported_with_other_errors() {
 }
 
 #[test]
+fn only_root_main_counts_even_when_its_body_fails() {
+    assert_errors(
+        "fn main() { missing } mod m { fn main() {} } fn main() {}",
+        &[
+            "Variable `missing` is not defined",
+            "The 'main' function must be defined in the entry point file",
+            "Function `main` was defined multiple times",
+        ],
+    );
+}
+
+#[test]
 fn broken_main_in_module_does_not_stop_the_next_item() {
     assert_errors(
         "mod entry { fn main() { let x: u32 = missing; } }
             fn later() -> u32 { later_missing }",
         &[
+            "Main function is required",
+            "The 'main' function must be defined in the entry point file",
             "Variable `missing` is not defined",
             "Variable `later_missing` is not defined",
         ],
@@ -309,12 +323,15 @@ fn broken_main_in_module_does_not_stop_the_next_item() {
 fn broken_main_in_nested_module_does_not_stop_the_next_item() {
     assert_errors(
         "mod outer {
-                mod inner { fn main() { let x: u32 = missing; } }
+                mod inner { fn main() { let x: u32 = missing; let _: u8 = witness::W; } }
                 fn sibling() -> u32 { sibling_missing }
             }
             fn later() -> u32 { later_missing }",
         &[
+            "Main function is required",
+            "The 'main' function must be defined in the entry point file",
             "Variable `missing` is not defined",
+            "Witness expressions are not allowed outside the `main` function",
             "Variable `sibling_missing` is not defined",
             "Variable `later_missing` is not defined",
         ],

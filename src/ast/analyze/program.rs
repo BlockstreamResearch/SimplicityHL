@@ -11,33 +11,6 @@ use super::super::scope::{ModuleItem, ProgramAnalysis, ProgramItems, Scope};
 use super::super::{CustomFunction, Expression, FunctionParam, JetHinter, Program};
 use super::AbstractSyntaxTree;
 
-/// Tracks `fn main` declarations found across modules during analysis.
-enum MainState {
-    /// No `fn main` declaration has been encountered yet.
-    Missing,
-    /// At least one `fn main` was declared, but none analyzed cleanly yet.
-    Failed,
-    /// Exactly one `fn main` analyzed cleanly.
-    Found(Expression),
-    /// More than one `fn main` analyzed cleanly.
-    Duplicate,
-}
-
-impl MainState {
-    fn record_ok(&mut self, body: Expression) {
-        *self = match std::mem::replace(self, Self::Missing) {
-            Self::Missing | Self::Failed => Self::Found(body),
-            Self::Found(_) | Self::Duplicate => Self::Duplicate,
-        };
-    }
-
-    fn record_failed(&mut self) {
-        if matches!(self, Self::Missing) {
-            *self = Self::Failed;
-        }
-    }
-}
-
 impl Program {
     /// Analyze the given parse tree.
     ///
@@ -59,7 +32,7 @@ impl Program {
         items: ProgramItems<'_>,
         analysis: &mut ProgramAnalysis,
     ) -> Result<Expression, Failure> {
-        let mut main = MainState::Missing;
+        let mut main = None;
         for declaration in items.declarations {
             let mut scope = analysis.scope(&declaration);
             match declaration.item {
@@ -75,26 +48,28 @@ impl Program {
                     let resolved = analyze_enum(decl, &mut scope);
                     analysis.define_type(pending, resolved);
                 }
-                ModuleItem::Main(decl) => match analyze_main_function(decl, &mut scope) {
-                    Ok(body) => main.record_ok(body),
-                    Err(failure) => {
-                        scope.report(failure);
-                        main.record_failed();
+                ModuleItem::Main(decl) => {
+                    // A duplicate is still analyzed, so that the errors in its body are reported.
+                    if main.is_some() {
+                        let name = FunctionName::main();
+                        scope.report(Error::FunctionRedefined { name }.with_span(*decl.span()));
                     }
-                },
+                    main = Some(analyze_main_function(decl, &mut scope).map_err(|failure| {
+                        scope.report(failure);
+                        Failure::Reported
+                    }));
+                }
+                ModuleItem::MisplacedMain(decl) => {
+                    scope.report(Error::MainOutOfEntryFile.with_span(*decl.span()));
+                    analyze_custom_function(decl, &mut scope);
+                }
             }
         }
 
-        match main {
-            MainState::Found(body) => Ok(body),
-            MainState::Duplicate => Err(Error::FunctionRedefined {
-                name: FunctionName::main(),
-            })
-            .with_span(from)?,
-            // `main` is defined, but its failure was already reported.
-            MainState::Failed => Err(Failure::Reported),
-            MainState::Missing => Err(Error::MainRequired).with_span(from)?,
-        }
+        let Some(main) = main else {
+            return Err(Error::MainRequired).with_span(from)?;
+        };
+        main
     }
 }
 

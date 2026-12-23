@@ -83,11 +83,23 @@ impl TemplateAst {
         source: CanonSourceFile,
         unstable_features: &UnstableFeatures,
     ) -> Result<String, DiagnosticManager> {
-        let (program, diagnostics) = CrateLoader::build_program(source, unstable_features);
+        let (program, mut diagnostics) = CrateLoader::build_program(source, unstable_features);
 
         let Some(resolved_program) = program else {
             return Err(diagnostics);
         };
+
+        // Flattening skips semantic analysis, including its entry point check.
+        if !resolved_program
+            .items()
+            .iter()
+            .any(|item| matches!(item, parse::Item::Function(f) if f.name() == driver::MAIN_STR))
+        {
+            diagnostics.push(error::Diagnostic::global(error::Error::CannotParse {
+                msg: error::Error::MainOutOfEntryFile.to_string(),
+            }));
+            return Err(diagnostics);
+        }
 
         Ok(resolved_program.to_string())
     }
@@ -1920,19 +1932,25 @@ mod error_tests {
     #[test]
     fn main_must_be_at_the_top_level_of_the_root_file() {
         let ws = TempWorkspace::new("main_in_module");
-        let main = ws.create_file(&format!("workspace/{MAIN}"), "mod m { fn main() {} }\n");
+        let source = "mod m { fn main() { missing } }";
+        let main = ws.create_file(&format!("workspace/{MAIN}"), source);
 
         let err = TemplateAst::from_file(
             source_file(&main),
             &UnstableFeatures::all(),
             Box::new(ElementsJetHinter::new()),
         )
-        .expect_err("`fn main` of a module must not be accepted")
-        .render_to_string();
-        assert!(
-            err.contains(&Error::MainOutOfEntryFile.to_string()),
-            "{err}"
-        );
+        .expect_err("`fn main` of a module must not be accepted");
+        let errors = err.presentation_order();
+        assert_eq!(errors.len(), 3, "{err}");
+        assert!(matches!(errors[0].error(), Error::MainRequired));
+        assert!(matches!(errors[1].error(), Error::MainOutOfEntryFile));
+        assert!(matches!(
+            errors[1].location(),
+            error::Location::Code(span) if span.to_slice(source) == Some("fn main() { missing }")
+        ));
+        assert!(matches!(errors[2].error(), Error::UndefinedVariable { .. }));
+        assert!(TemplateAst::flatten(source_file(&main), &UnstableFeatures::all()).is_err());
     }
 }
 
