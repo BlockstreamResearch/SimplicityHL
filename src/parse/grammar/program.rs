@@ -4,15 +4,14 @@ use chumsky::input::ValueInput;
 use chumsky::prelude::{any, choice, just, nested_delimiters, recursive, via_parser};
 use chumsky::{select, IterParser, Parser};
 
-use crate::driver::CRATE_STR;
 use crate::error::{Error, Span};
 use crate::lexer::Token;
 use crate::str::{FunctionName, Identifier, ModuleName, SymbolName};
 use crate::types::AliasedType;
 
 use super::super::{
-    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, Program, TypeAlias,
-    UseDecl, UseItems, Visibility,
+    EnumDeclaration, Expression, Function, FunctionParam, Item, Module, PathRoot, Program,
+    TypeAlias, UseDecl, UseItems, UsePath, Visibility,
 };
 use super::{delimited_with_recovery, ChumskyParse, ParseError};
 
@@ -150,18 +149,14 @@ impl ChumskyParse for UseDecl {
             .or_not()
             .map(Option::unwrap_or_default);
 
-        let first_segment = select! {
-            Token::Ident(ident) => Identifier::from_str_unchecked(ident),
-            Token::Crate => Identifier::from_str_unchecked(CRATE_STR),
-        };
+        let root = select! {
+            Token::Crate => PathRoot::Crate,
+            Token::Ident(ident) => PathRoot::Other(Identifier::from_str_unchecked(ident)),
+        }
+        .labelled("path root");
 
-        // Parse the base path prefix (e.g., `dependency_root_path::file::`, `dependency_root_path::dir::file::`,
-        // or `crate::dir::file::`). We require at least 2 segments here because a valid import needs a minimum
-        // of 3 items total: the dependency root path (or `crate`), the file, and the specific item.
-        //
-        // With the introduction of `mod` keyword and single-file flattening, 2 total segments are now
-        // valid: `crate::item`, where `crate` is the program root.
-        let path = first_segment
+        // A path of the root alone is valid, as in `crate::item`.
+        let path = root
             .then_ignore(just(Token::DoubleColon))
             .then(
                 Identifier::parser()
@@ -169,11 +164,7 @@ impl ChumskyParse for UseDecl {
                     .repeated()
                     .collect::<Vec<_>>(),
             )
-            .map(|(first, mut rest)| {
-                let mut path = vec![first];
-                path.append(&mut rest);
-                path
-            });
+            .map(|(root, segments)| UsePath::new(root, segments));
 
         let aliased_item =
             SymbolName::parser().then(just(Token::As).ignore_then(SymbolName::parser()).or_not());

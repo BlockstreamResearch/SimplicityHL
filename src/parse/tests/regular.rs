@@ -223,6 +223,7 @@ fn test_lexer_error_does_not_produce_spurious_feature_gate_error() {
 #[test]
 fn test_use_decl_display_round_trips_with_aliases() {
     for input in [
+        "use crate::foo;",
         "use lib::A::foo;",
         "use lib::A::foo as bar;",
         "use lib::A::{foo, bar as baz};",
