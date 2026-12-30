@@ -5,7 +5,7 @@ Rust-2018-style modules, external crates, and content-based identity.
 | ID    | Name              | Owner   | Status       |
 |-------|-------------------|---------|--------------|
 | MOD-1 | Internal modules  | @KyrylR | Proposed     |
-| MOD-2 | External crates   | TBD     | Needs design |
+| MOD-2 | External crates   | @KyrylR | Proposed     |
 | MOD-3 | External crates 2 | TBD     | Needs design |
 
 ## MOD-1: Internal modules
@@ -313,3 +313,206 @@ file-based `--dep` dependencies, and removing the `-Z imports` gate.
 Out of scope:
 crates and `CrateId` (MOD-2), compatibility (MOD-3), enums outside the root file and nominal type identity (TYPE-2),
 glob imports, qualified paths in expressions, `pub(crate)`.
+
+## MOD-2: External crates
+
+A dependency is a crate with its own root file, MOD-1 module tree, and named dependencies.
+The caller passes the root files and dependency mappings (`--dep`) to the compiler as an acyclic graph.
+Manifests and package resolution belong to the build tool.
+Two crates are considered the same by their content-based `CrateId`.
+
+### Design
+
+#### Crates
+
+A crate consists of three parts:
+
+- one explicit root file;
+- the module tree built from it by `mod` declarations under all MOD-1 rules;
+- its own dependency map, binding local names (`<dep>` in `use <dep>::...;`) to the root files of other crates.
+
+Root filenames have no special meaning in `simc`.
+Manifests, version selection, lockfiles, and default root filenames belong to the build tool (e.g., `smplx`).
+
+Crate roles come from invocation:
+
+- the compiled root is the **entry crate** by default, or a **library crate** under `--crate-type lib`;
+- every dependency root is a **library crate**.
+
+Each crate root has no parent.
+`crate::` always refers to the crate's own root, `super::` cannot leave the crate, and private items are invisible
+outside the crate.
+
+Within one compilation, each canonical source file (including across symlinks and hard links) may belong to at most one
+loaded crate.
+Two roots may share a directory as long as their declared module files are disjoint.
+
+#### Syntax and visibility
+
+`use <dep>::<path>;` imports public items or modules from the dependency named `<dep>` in the current crate:
+
+```rust
+use math::add;
+use math::ops::{sub, mul as times};
+pub use math::ops;
+```
+
+A `use` path starting with `crate::`, `self::`, or `super::` stays inside the current crate.
+Any other first segment names a dependency of the current crate, never a local module.
+So a local `mod math;` and a dependency named `math` do not share a namespace.
+`use math::add;` uses the dependency, while `use crate::math::add;` and `use self::math::add;` use the local module.
+
+Dependency names are crate-wide, chosen independently by each importing crate, and not transitive.
+Importing from `wallet` never exposes `wallet`'s own dependencies unless `wallet` re-exports them with `pub use`.
+
+Only `pub` items reachable through `pub` modules cross crate boundaries.
+As in MOD-1, a crate may `pub use` a `pub` item from a private module without exposing that private module.
+Re-exports keep the identity of the original declaring crate and module. (`pub` keeps its MOD-1 meaning
+here. [Issue #461](https://github.com/BlockstreamResearch/SimplicityHL/issues/461) may refine visibility later.)
+
+Bare crate imports (`use math;`, `use math as m;`, `pub use math;`) remain parse errors for now.
+A facade crate can still re-export submodules or group root items (`pub use math::ops;`,
+`pub mod math { pub use math::{add, ops}; }`).
+
+#### Compiler flags and crate graph
+
+`--dep [FROM:]NAME=ROOT` tells the compiler that crate `FROM` can import crate `ROOT` under the name `NAME`.
+Multiple `--dep` flags may be given in any order.
+
+- `FROM` and `ROOT` are explicit root **file** paths, resolved relative to the working directory and canonicalized.
+  Passing a directory, a dependency name, or a non-root submodule file is an error.
+- Omitting `FROM:` attaches the dependency to the checked root crate.
+- `NAME` must be a valid SimplicityHL identifier, not a keyword (`crate`, `self`, `super`, `use`, `mod`, `pub`, etc.)
+  and not a lexer-special path prefix (`jet`, `witness`, `param`), with no `-`/`_` conversion.
+- One canonical root file cannot map the same `NAME` twice.
+  A duplicate `(FROM, NAME)` is an error even when `ROOT` matches.
+- One crate may map two different names to the same `ROOT`. Both names refer to the same crate.
+- Self-dependencies, dependency cycles, and edges targeting the entry crate in a binary build are errors.
+
+Because each crate has its own dependency names, two libraries can both use `math` for different crates without
+conflict:
+
+```bash
+simc main.simf \
+  --dep wallet=libs/wallet/root.simf \
+  --dep vault=libs/vault/root.simf \
+  --dep libs/wallet/root.simf:math=libs/math_v1/root.simf \
+  --dep libs/vault/root.simf:math=libs/math_v2/root.simf
+```
+
+`simc --crate-type lib ROOT` checks a library crate standalone under the library rules below.
+It reports diagnostics and exit status without emitting a program or CMR, and rejects executable-only flags (`--args`,
+`--wit`, `--debug`, `--abi`).
+
+The Rust library API accepts the same crate graph and library check as the CLI.
+Callers can provide source files from disk or from memory.
+In-memory builds never fall back to reading disk.
+
+#### Loading and checking
+
+Registration, selection, and checking are three distinct steps:
+
+1. Validate the graph.
+   Check `--dep` syntax, dependency names, file existence (rejecting directories), known `FROM` roots,
+   duplicates, cycles, and entry back-edges up front.
+2. Select crates on mention (one rule for entry and libraries).
+   Expand every declared `mod` of the checked root, then load a dependency iff a `use` or `pub use`
+   anywhere in a loaded crate names it, repeating until closed.
+   Check `simc` version directives on every loaded file.
+   Unused valid `--dep` entries are not parsed and do not affect `CrateId`.
+3. Check every loaded crate whole.
+   Every loaded crate is parsed, name-resolved, and type-checked in full, matching Rust and MOD-1.
+   Broken types, bad signatures, recursion, and unknown or disabled jets fail even in unused library functions.
+   Target-specific library code (such as Elements-only `op_return` in `simplicityhl-std`) lives in its own
+   crate root until `CFG-3`. Because unselected crates are not loaded, a program that does not `use` the Elements-only
+   crate still compiles on Bitcoin and Core.
+
+Flag order, `use` order, directory relocation, and how a crate names its dependencies do not affect acceptance or the
+ordinary CMR.
+
+#### Library restrictions
+
+The following constructs are forbidden everywhere in library crates (both imported dependencies and `--crate-type lib`),
+including in unused functions:
+
+| Construct   | Reason                                                                                                      |
+|-------------|-------------------------------------------------------------------------------------------------------------|
+| `fn main`   | One compilation has one executable entry point.                                                             |
+| `param::`   | Global parameter names stay owned by the entry crate (aligned with IR-1's whole-program parameter product). |
+| `witness::` | Witnesses are restricted to entry `fn main`. Libraries must not hide global witness inputs.                 |
+| `enum`      | Cross-crate enum identity waits for nominal typing (`TYPE-2`).                                              |
+
+Libraries receive parameters as ordinary function arguments.
+
+#### Crate identity (`CrateId`)
+
+`CrateId` is a private, compiler-internal equality key computed bottom-up after loading.
+Nothing resolves or discovers crates by `CrateId`, it never appears in argument or witness files, and its exact
+encoding may change between compiler versions.
+
+Two loaded crates have the same `CrateId` iff:
+
+1. their module trees match after each `mod x;` is replaced by `mod x { ... }`, ignoring comments, whitespace/layout,
+   and `simc` version directives while preserving source order; and
+2. for every dependency name referenced by their `use` items, both crates map that name to the same `CrateId`.
+
+Filesystem paths, root filenames, what other crates call this crate, and unused `--dep` entries are excluded.
+Every loaded copy still has its layout and `simc` directives validated, and distinct physical files keep their own
+source spans for deterministic diagnostics.
+
+What this enables:
+
+- Supplies the crate part of `TYPE-2` nominal keys `(CrateId, declaring module path, declared name)`.
+- Deduplicates diamond dependencies even when imported under different names or from copied paths, without a registry.
+
+Limitations and future changes:
+
+- Identical-source merging.
+  Two unrelated libraries with identical normalized source and dependencies compute the same `CrateId`
+  and would unify under `TYPE-2` (for example, separate `seconds` and `millis` crates each defining `Time(u32)`).
+- No upgrade compatibility (`MOD-3`).
+  Any code edit, item reorder, or dependency bump changes `CrateId` and every crate above it.
+  Cross-version compatibility belongs to `MOD-3` (with Canonical CMR, `IR-2`).
+- Not for `TYPE-4` or compiled objects.
+  `TYPE-4` value hashes need explicit user-chosen domain tags that survive upgrades.
+  Compiled crates and wallet provenance belong to the object format (`IR-3`).
+
+#### Flattening and CMR
+
+MOD-1 flattening stays single-crate only, leaving `use <dep>::...;` in place.
+MOD-2 does NOT add crate blocks or multi-crate flattening.
+Multi-crate builds are reproduced by supplying the source graph (or compiled objects once the object format lands).
+
+Moving a module into a dependency crate, relocating crate directories, or reordering `--dep` flags does not change the
+ordinary CMR.
+Debug output may still vary across copies or layouts.
+Analysis traversal starts from the entry crate.
+
+#### Diagnostics
+
+Per `DIAG-1` (`doc/roadmap/DIAG.md`), MOD-2 errors use structured per-phase error enums with named fields and no
+`String` errors in the public API.
+Recovery continues where possible without cascading missing-member errors after a failed dependency load.
+
+| Situation                                                     | Error                                                                             | Reported at                   |
+|---------------------------------------------------------------|-----------------------------------------------------------------------------------|-------------------------------|
+| Malformed `--dep`, directory `ROOT`/`FROM`, or invalid `NAME` | Driver dependency configuration error (naming offending flag/path)                | the flag                      |
+| Unknown `FROM`, duplicate `(FROM, NAME)`, or entry back-edge  | Driver graph error (stating `FROM` must be a known root file)                     | the flag                      |
+| Self-dependency or crate dependency cycle                     | Driver cycle error naming the chain of roots and dependency names                 | the flag                      |
+| A source file declared by two different crates                | Driver shared-file error naming both roots (distinct from `MOD-1`)                | the `mod` declaration         |
+| `use` starting with an unknown dependency name                | Unknown external crate ((_Stretch_) suggesting `crate::` / `self::` when helpful) | the `use`                     |
+| Private item or module accessed across a crate boundary       | Visibility error naming the declaring crate/module                                | the `use`                     |
+| `fn main`, `param::`, `witness::`, or `enum` in a library     | Library restriction error                                                         | the declaration or expression |
+
+### Scope
+
+In scope:
+crate roots, per-crate MOD-1 trees and dependency mappings, `use <dep>::...;` and cross-crate `pub` / `pub use`,
+`--dep [FROM:]NAME=ROOT` without a `-Z` gate, `--crate-type lib` and matching library API, unified load-on-mention and
+whole-crate checking, library restrictions, private `CrateId` equivalence, and `DIAG-1`-compliant structured errors.
+
+Out of scope:
+bare crate imports (`use dep;`, `pub use dep;`), crate blocks and multi-crate flattening, manifests/lockfiles and
+package discovery (`smplx`), library enums and nominal typing (`TYPE-2`), crate compatibility (`MOD-3`), compiled crates
+and object provenance (`IR-3`), `pub(crate)`/`pub(super)` and visibility levels ([#461](https://github.com/BlockstreamResearch/SimplicityHL/issues/461)),
+`cfg` flags (`CFG-3`), library parameter/witness syntax, glob imports, qualified paths in expressions.
