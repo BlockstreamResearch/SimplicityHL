@@ -1,4 +1,5 @@
 mod analyze;
+mod family_jet_hinter;
 mod jet_hinter;
 mod recovery;
 mod scope;
@@ -25,6 +26,7 @@ use crate::value::Value;
 use crate::witness::{Parameters, WitnessTypes};
 use crate::TemplateProgramWitness;
 
+pub use self::family_jet_hinter::FamilyJetHinter;
 pub use self::jet_hinter::{BitcoinJetHinter, CoreJetHinter, ElementsJetHinter, JetHinter};
 
 /// A program consists of the main function.
