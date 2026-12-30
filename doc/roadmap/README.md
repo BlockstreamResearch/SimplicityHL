@@ -57,7 +57,7 @@ items.
 | TYPE-3 | Integer types                         | `u1`, `u2`, etc; integer promotion; signed integers                | TYPE-1        | Needs design | —   |
 | TYPE-4 | Object hashes                         | Standard hashes of SimplictiyHL objects that cannot be collided    | TYPE-2        | Needs design | —   |
 | IR     | [Intermediate representations](IR.md) | Compiler output, object format, etc                                | —             | -            | -   |
-| IR-1   | Parameters and Witnesses              | Coherent design for parameters, witnesses, and constants           | MOD-1         | Needs design | -   |
+| IR-1   | Parameters and Witnesses              | Coherent design for parameters, witnesses, and constants           | —             | Proposed     | -   |
 | IR-2   | Canonical CMR                         | Simplicity expression that computes the CMR for other expressions  | IR-1          | Needs design | -   |
 | IR-3   | "Object file" format                  | Format for "templated Simplicity", metadata, "compiled crates"     | IR-2          | Needs design | -   |
 | DIAG   | [Compiler diganostics](DIAG.md)       | Better error messages, continuing after initial errors, etc        | -             | -            | -   |
