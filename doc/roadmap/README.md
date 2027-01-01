@@ -35,7 +35,6 @@ per quarter.
 Our highest priorities right now (Q4 2026) are:
 
 * the module system `MOD-1` and `MOD-2` (blocking nominal typing, which is blocking "working enums")
-* Bitcoin support `CFG-2`
 * Compiler diagnostics `DIAG`
 * The object file format `IR-3`
 
@@ -77,7 +76,7 @@ items.
 | SYN-6  | Unbounded loops                       | Recursion, unbounded loops, general `disconnect` support?          | -             | Needs design | —   |
 | SYN-7  | Universal sighash                     | Better sighashing, language support for "universal sighash"        | -             | Needs design | —   |
 | CFG    | [Conditional compilation](CFG.md)     | Compilation based on target blockchain etc                         | —             | -            | —   |
-| CFG-1  | Compilation for separate targets      | Compilation where the end user choses their blockchain target      | —             | Done(?)      | —   |
-| CFG-2  | Bitcoin support                       | Adding a "Bitcoin" blockchain target                               | CFG-1         | Needs design | —   |
-| CFG-3  | `cfg` flags                           | Code which is condintionally compiled per target                   | CFG-1         | Needs design | —   |
+| CFG-1  | Compilation for separate targets      | Compilation where the end user chooses their blockchain target     | —             | Completed    | #438, #440 |
+| CFG-2  | Bitcoin support                       | Adding a "Bitcoin" blockchain target                               | CFG-1         | Completed    | #437, #436 |
+| CFG-3  | `cfg` flags                           | Code which is conditionally compiled per target                    | CFG-1         | Needs design | —   |
 | TEST   | [Unit testing](TEST.md)               | In-language testing support                                        | —             | -            | —   |
