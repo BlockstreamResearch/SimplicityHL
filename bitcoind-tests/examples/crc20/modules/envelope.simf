@@ -1,0 +1,44 @@
+// PAYLOAD_SIZE is a hint for choosing the shortest script push. finish() independently
+// checks it against the number of bytes actually added to this SHA-256 context.
+fn header_size(n: u16) -> u16 {
+    match jet::le_16(n, 75) {
+        true => 2,
+        false => match jet::le_16(n, 255) { true => 3, false => 4, },
+    }
+}
+
+pub fn begin(n: u16) -> Ctx8 {
+    assert!(jet::le_16(n, 520));
+    let (hi, lo): (u8, u8) = <u16>::into(n);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(jet::sha_256_ctx_8_init(), 0x6a);
+    let ctx: Ctx8 = match jet::le_16(n, 75) {
+        true => jet::sha_256_ctx_8_add_1(ctx, lo),
+        false => match jet::le_16(n, 255) {
+            true => jet::sha_256_ctx_8_add_2(ctx, <(u8,u8)>::into((0x4c, lo))),
+            false => {
+                let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x4d);
+                jet::sha_256_ctx_8_add_2(ctx, <(u8,u8)>::into((lo, hi)))
+            },
+        },
+    };
+    // {"p":"crc-20","op":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x7b2270223a226372632d3230222c226f);
+    jet::sha_256_ctx_8_add_4(ctx, 0x70223a22)
+}
+
+fn count_byte(unused: u8, count: u16) -> u16 {
+    let (_, n): (bool, u16) = jet::increment_16(count);
+    n
+}
+
+pub fn finish(ctx: Ctx8, n: u16) {
+    // All supported last fields are JSON strings.
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x227d);
+    let (tail, (compressed, _)): (List<u8, 64>, (u64, u256)) = ctx;
+    let (_, total): (bool, u16) = jet::add_16(n, header_size(n));
+    let (blocks, remainder): (u16, u16) = jet::div_mod_16(total, 64);
+    assert!(jet::eq_64(compressed, jet::left_pad_low_16_64(blocks)));
+    assert!(jet::eq_16(fold::<count_byte, 64>(tail, 0), remainder));
+    assert!(jet::eq_256(jet::sha_256_ctx_8_finalize(ctx), unwrap(jet::output_script_hash(0))));
+    assert!(jet::eq_64(unwrap(jet::output_value(0)), 0));
+}

@@ -1,0 +1,17 @@
+use crate::fields::{Digits, positive};
+
+pub fn vote(ctx: Ctx8, up: bool, stake: Digits, limit: u64) -> Ctx8 {
+    // dao","vote":"swap.lp_fee","
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_16(ctx, 0x64616f222c22766f7465223a22737761);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, 0x702e6c705f666565);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x222c);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    let ctx: Ctx8 = match up {
+        true => jet::sha_256_ctx_8_add_2(ctx, 0x7570), // up
+        false => jet::sha_256_ctx_8_add_4(ctx, 0x646f776e), // down
+    };
+    // ":"
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x223a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, 0x22);
+    positive(ctx, stake, limit)
+}
