@@ -13,6 +13,18 @@ use crate::witness::{
 use crate::{AbiMeta, Parameters, TemplateProgramWitness, WitnessTypes};
 use serde::{de, ser::SerializeMap, Deserialize, Deserializer, Serialize, Serializer};
 
+/// Like the lexer after `witness::` and `param::`, accept keywords but no surrounding trivia.
+fn parse_map_key<E: de::Error>(name: &str) -> Result<Identifier, E> {
+    use chumsky::{extra, prelude::end, text, Parser};
+
+    text::ident::<_, extra::Default>()
+        .then_ignore(end())
+        .parse(name)
+        .into_result()
+        .map(Identifier::from_str_unchecked)
+        .map_err(|_| E::custom(format!("Invalid witness or parameter name `{name}`")))
+}
+
 /// Visitor for a map from identifiers to values of type `V`, rejecting duplicate names.
 struct NamedMapVisitor<K, V> {
     key_map_fn: fn(&Identifier) -> K,
@@ -40,7 +52,9 @@ impl<'de, K: Eq + Hash, V: Deserialize<'de>> de::Visitor<'de> for NamedMapVisito
         M: de::MapAccess<'de>,
     {
         let mut map = HashMap::new();
-        while let Some((key, value)) = access.next_entry::<Identifier, V>()? {
+        while let Some(name) = access.next_key::<String>()? {
+            let key = parse_map_key(&name)?;
+            let value = access.next_value()?;
             if map.insert((self.key_map_fn)(&key), value).is_some() {
                 return Err(de::Error::custom(format!("Name `{key}` is assigned twice")));
             }
@@ -331,6 +345,55 @@ impl Serialize for Arguments {
 mod tests {
     use super::*;
     use crate::str::Identifier;
+
+    #[test]
+    fn witness_and_parameter_names_may_be_keywords() {
+        for &name in crate::lexer::KEYWORDS {
+            let json = serde_json::json!({(name): {"value": "1", "type": "u8"}}).to_string();
+            let witnesses: WitnessValues = serde_json::from_str(&json).unwrap();
+            let arguments: Arguments = serde_json::from_str(&json).unwrap();
+            let witness = TemplateProgramWitness::witness_from_str(name);
+            let param = TemplateProgramWitness::parameter_from_str(name);
+            assert!(witnesses.get(&witness).is_some());
+            assert!(arguments.get(&param).is_some());
+            assert!(serde_json::from_value::<Identifier>(name.into()).is_err());
+        }
+    }
+
+    #[test]
+    fn keyword_names_resolve_against_program_types() {
+        use crate::ast::ElementsJetHinter;
+        use crate::TemplateAst;
+
+        let src = "fn main() { assert!(jet::eq_8(witness::self, param::super)); }";
+        let template = TemplateAst::new(src, Box::new(ElementsJetHinter::new())).unwrap();
+        let args: UnresolvedValues = serde_json::from_str(r#"{"super":"1"}"#).unwrap();
+        let args = args.resolve(template.parameters()).unwrap();
+        let program = template.instantiate(args, false).unwrap();
+
+        let witnesses: UnresolvedValues = serde_json::from_str(r#"{"self":"1"}"#).unwrap();
+        let witnesses = witnesses.resolve(program.witness_types()).unwrap();
+        program.satisfy(witnesses).unwrap();
+    }
+
+    #[test]
+    fn witness_and_parameter_names_must_be_identifiers() {
+        for name in ["", "1a", "a b", "a!", "a "] {
+            let json = serde_json::json!({(name): {"value": "1", "type": "u8"}}).to_string();
+            assert!(
+                serde_json::from_str::<WitnessValues>(&json).is_err(),
+                "{name:?}"
+            );
+            assert!(
+                serde_json::from_str::<Arguments>(&json).is_err(),
+                "{name:?}"
+            );
+            assert!(
+                serde_json::from_str::<UnresolvedValues>(&json).is_err(),
+                "{name:?}"
+            );
+        }
+    }
 
     #[test]
     fn witness_serde_duplicate_assignment() {

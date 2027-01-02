@@ -3,10 +3,13 @@ use std::fmt;
 use either::Either;
 use miniscript::iter::TreeLike;
 
+use crate::driver::CRATE_STR;
+
 use super::{
     Assignment, Call, CallName, EnumDeclaration, EnumMatch, EnumMatchArm, ExprTree, Expression,
-    Function, FunctionParam, Item, Match, MatchPattern, Module, Program, SingleExpression,
-    SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, Visibility,
+    Function, FunctionParam, Item, Match, MatchPattern, Module, PathRoot, Program,
+    SingleExpression, SingleExpressionInner, Statement, TypeAlias, UseDecl, UseItems, UsePath,
+    Visibility,
 };
 
 impl fmt::Display for EnumDeclaration {
@@ -116,22 +119,34 @@ impl fmt::Display for FunctionParam {
     }
 }
 
+impl fmt::Display for PathRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PathRoot::Crate => write!(f, "{CRATE_STR}"),
+            PathRoot::Other(name) => write!(f, "{name}"),
+        }
+    }
+}
+
+impl fmt::Display for UsePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.root())?;
+        for segment in self.segments() {
+            write!(f, "::{segment}")?;
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for UseDecl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = write!(f, "{}use ", self.visibility());
-
-        for (i, segment) in self.path.iter().enumerate() {
-            if i > 0 {
-                write!(f, "::")?;
-            }
-            write!(f, "{}", segment)?;
-        }
-
-        if !self.path.is_empty() {
-            write!(f, "::")?;
-        }
-
-        write!(f, "{};", self.items)
+        write!(
+            f,
+            "{}use {}::{};",
+            self.visibility(),
+            self.path(),
+            self.items
+        )
     }
 }
 

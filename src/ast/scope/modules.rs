@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::CustomFunction;
-use crate::driver::{CRATE_STR, MAIN_STR};
+use crate::driver::MAIN_STR;
 use crate::error::Error;
-use crate::parse::{self, UseDecl, Visibility};
+use crate::parse::{self, PathRoot, UseDecl, Visibility};
 use crate::str::{AliasName, FunctionName, ModuleName, SymbolName};
 use crate::types::{AliasedType, EnumInfo, EnumVariantInfo, ResolvedType};
 
@@ -202,10 +202,10 @@ impl ModuleTree {
     /// * [`Error::MainCannotBeAlias`] Attempted to alias an imported item to the reserved `main` identifier.
     /// * May also return errors propagated from item collection and insertion, such as [`Error::PrivateItem`] or [`Error::RedefinedItem`].
     pub(super) fn resolve_use(&mut self, use_decl: &UseDecl) -> Result<(), Error> {
-        let path = use_decl.path();
-        if path.first().map(|id| id.as_str()) != Some(CRATE_STR) {
-            return Err(Error::MissingCrateKeyword);
-        }
+        let path = match use_decl.path().root() {
+            PathRoot::Crate => use_decl.path().segments(),
+            PathRoot::Other(_) => return Err(Error::MissingCrateKeyword),
+        };
 
         let use_vis = use_decl.visibility().clone();
         let use_decl_items = match use_decl.items() {
@@ -222,13 +222,13 @@ impl ModuleTree {
             let shared_prefix_len = self
                 .path
                 .iter()
-                .zip(&path[1..])
+                .zip(path)
                 .take_while(|(curr, nav)| curr.as_str() == nav.as_str())
                 .count();
 
             let mut target_scope = &self.root;
 
-            for (ind, segment) in path[1..].iter().enumerate() {
+            for (ind, segment) in path.iter().enumerate() {
                 let name = ModuleName::from_ident(segment);
 
                 let (inner, visibility) = target_scope
