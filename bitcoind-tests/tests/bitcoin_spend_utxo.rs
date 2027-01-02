@@ -181,6 +181,9 @@ fn confirm(rpc: &Client, tx: &Transaction, to: &Address) {
     assert_eq!(confirmations, 1);
 }
 
+#[path = "bitcoin_spend_utxo/parent_output.rs"]
+mod parent_output;
+
 fn spend_p2pk(rpc: &Client, wallet: &Address) {
     let secp = secp256k1::Secp256k1::new();
     let key = secp256k1::Keypair::from_seckey_slice(&secp, &[1; 32]).unwrap();
@@ -232,6 +235,7 @@ fn bitcoin_spend_utxo() {
 
     activate_simplicity(&rpc, &wallet);
 
+    parent_output::exercise(&rpc, &wallet);
     spend_p2pk(&rpc, &wallet);
     spend_hash_loop(&rpc, &wallet);
 }
